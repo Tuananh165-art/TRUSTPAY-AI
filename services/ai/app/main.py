@@ -114,7 +114,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     if isinstance(repo, PostgresRepository):
         await repo.open()
-    elif isinstance(repo, MemoryRepository) and settings.AI_PROVIDER_MODE == "mock":
+    elif isinstance(repo, MemoryRepository):
         corpus_dir = _REPO_ROOT / "data" / "corpus"
         if corpus_dir.exists():
             for md_file in sorted(corpus_dir.glob("*.md")):

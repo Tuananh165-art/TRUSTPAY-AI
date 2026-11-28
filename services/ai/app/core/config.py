@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # services/ai/app/core/config.py -> parents[4] is repo root (d:\1.Cong_Viec\thi\TRUSTPAY-AI)
@@ -34,6 +34,17 @@ class Settings(BaseSettings):
     AI_PROVIDER_MODE: Literal["mock", "real"] = "mock"
     STORAGE_BACKEND: Literal["memory", "postgres"] = "memory"
     LANGSMITH_TRACING: bool = False
+
+    @field_validator("AI_PROVIDER_MODE", mode="before")
+    @classmethod
+    def _normalize_ai_provider_mode(cls, value: object) -> object:
+        """Accept 'live' (used in docs/.env.example) as an alias for 'real'."""
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized == "live":
+                return "real"
+            return normalized
+        return value
 
     # 2. Supabase, Postgres & Redis
     SUPABASE_URL: str = ""

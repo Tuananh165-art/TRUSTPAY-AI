@@ -27,9 +27,9 @@ Inspected directories `C:\Users\anhdu\.gemini\antigravity\builtin\skills\` and `
 
 | Skill Name | Source / Origin | Exact Path on Disk | Purpose & Stage Applied |
 |---|---|---|---|
-| `native_swarm` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\native_swarm` | Multi-agent swarm coordination across `contracts-lead`, `ai-core-llm-lead`, `db-storage-lead`, `specs-docs-lead` (`S00`–`B08`). |
-| `swarm_monitor` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\swarm_monitor` | Stall detection for active swarm workers (`S00`–integration). |
-| `swarm_narrator` / `swarm_pane` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\swarm_narrator` | Swarm progress narration and UI pane state (`S00`). |
+| `native_swarm` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\native_swarm` | Multi-agent swarm coordination across 14 M1/M2 specialist leads & verifiers in 3 waves (`S00`–`B08`). |
+| `swarm_monitor` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\swarm_monitor` | Stall detection for active swarm workers (`S00`–verification). |
+| `swarm_pane` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\swarm_pane` | Swarm UI Overview `plan.json` & screenshot timeline coordination (`S00`–`B08`). |
 | `run-workflow` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\run-workflow` | Dynamic Python workflow orchestration pattern reference. |
 | `agy-customizations` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\agy-customizations` | Workspace rules/skills/plugin discovery conventions. |
 | `permissioned-github` | Antigravity Builtin | `C:\Users\anhdu\.gemini\antigravity\builtin\skills\permissioned-github` | Enforces explicit user authorization before any remote push/merge (`S00`–`R01`). |

@@ -71,7 +71,7 @@ When M3 brings up Go Guardian (`:8080`) + `supabase/migrations/0100+` (`C01–C0
    - [ ] Coordinate with M2 view `0099_m2_finance_readonly_stub_view.sql` so `GET /api/v1/finance/summary` reads M3's authoritative `budgets` & `ledger_entries` cleanly when Postgres is active.
 3. **Flipping `GuardianClient` from Mock to Live (`services/ai`):**
    - [ ] Ensure Go Guardian exposes `/api/v1/guardian/proposals`, `/proposals/{id}`, `/proposals/{id}/approve`, `/proposals/{id}/reject`, `/proposals/{id}/evaluate`, `/payments/{id}/checkout`, `/payments/{id}`, `/authorizations/{id}/revoke`, and `/audit` matching `packages/contracts/openapi.yaml`.
-   - [ ] Switch `GUARDIAN_MODE=http` / `GUARDIAN_INTERNAL_URL=http://127.0.0.1:8080` in `.env` and run `A09` + `B08` integration suite, recording `provider_call_count == 0` on `T09`, `T11`, `T13`, `T20`, `T22`.
+   - [ ] Switch `PAYMENT_MODE=sandbox` and `GUARDIAN_INTERNAL_URL=http://127.0.0.1:8080` in `.env` (which routes `_build_guardian_client` in `services/ai/app/main.py` from `MockGuardianClient` to `HttpGuardianClient`) and run `A09` + `B08` integration suite, recording `provider_call_count == 0` on `T09`, `T11`, `T13`, `T20`, `T22`.
 4. **Post-`PAID` Fulfillment Loop (`T27`):**
    - [ ] Only emit `payment.paid` SSE / outbox events **after** DB transaction commit from verified IPN or server `lookup_status`.
    - [ ] M2's order confirmation & Personal reminder consumer deduplicate by `(order_ref, event_type)` so duplicate webhook deliveries produce `0` extra orders or reminders.

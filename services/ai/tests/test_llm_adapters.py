@@ -148,3 +148,13 @@ async def test_degraded_factory_behavior_when_keys_missing() -> None:
     gen = await degraded_bundle.generator.generate([{"role": "user", "content": "Xin chào"}])
     assert gen.provider_mode == "degraded"
     assert gen.degraded_reason == "fallback_to_mock:ProviderError"
+
+
+@pytest.mark.asyncio
+async def test_ai_provider_mode_live_alias_normalizes_to_real() -> None:
+    cfg = Settings(AI_PROVIDER_MODE="live", DEEPSEEK_API_KEY="", GEMINI_API_KEY="", _env_file=None)
+    assert cfg.AI_PROVIDER_MODE == "real"
+    bundle = create_llm_bundle(cfg, allow_degraded_fallback=True)
+    assert bundle.provider_mode == "real"
+    gen = await bundle.generator.generate([{"role": "user", "content": "Xin chào"}])
+    assert gen.provider_mode == "degraded"

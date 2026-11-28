@@ -16,7 +16,7 @@
 ## Decision
 
 Adopt **Option C**:
-- `services/ai` houses `core`, `storage`, `llm`, `rag`, `agents/{shopping,finance,personal,payment,sales}`, `graphs`, `media`, `evaluation`, and `a2a`.
+- `services/ai` houses `core`, `storage`, `llm`, `rag`, `memory`, `tools`, `clients`, `graphs`, `media`, `evaluation`, and `a2a` (domain assistants live in `tools/*_tools.py` + `graphs/subgraphs.py`).
 - Database migrations are strictly partitioned by number: `0001–0049` (M1), `0050–0099` (M2), `0100+` (M3).
 - M1/M2 workers never touch `services/guardian/`, `services/protocol-adapter/`, `specs/003-agentpay/`, or M3 security/AML docs.
 

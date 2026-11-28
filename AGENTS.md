@@ -1,7 +1,7 @@
 # AGENTS.md — TRUSTPAY AI (M1 + M2 Agent Platform & Workspace)
 
 > **Scope:** Concise operating rules for coding agents and engineers working in `d:\1.Cong_Viec\thi\TRUSTPAY-AI`.  
-> **Authoritative Specs:** [specs/constitution.md](specs/constitution.md) · [specs/001-workspace/spec.md](specs/001-workspace/spec.md) · [specs/002-rag/spec.md](specs/002-rag/spec.md) · [docs/product/PLAN_AUDIT_M1_M2.md](docs/product/PLAN_AUDIT_M1_M2.md)
+> **Authoritative Specs:** [specs/constitution.md](specs/constitution.md) · [specs/001-workspace/spec.md](specs/001-workspace/spec.md) · [specs/002-rag/spec.md](specs/002-rag/spec.md) · [docs/product/PLAN_AUDIT_M1_M2.md](docs/product/PLAN_AUDIT_M1_M2.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## 1. Strict Ownership Boundary (M1 + M2 vs M3)
 

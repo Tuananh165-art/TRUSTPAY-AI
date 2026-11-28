@@ -42,11 +42,11 @@ To turn `PLAN.md v2.0` into a reliable, fast-iterating system within a 5-day hac
 
 ### Adjustment 1 — Modular Monolith Inside `services/ai` (4 Subgraphs + Shared Core)
 - **Critique of Naive Reading:** Splitting Shopping, Finance, Personal, Payment, Orchestrator, RAG, Media, and Evaluation into separate FastAPI microservices would burn >40% of sprint time on Docker networking, duplicated auth middleware, and serialization bugs.
-- **Practitioner Decision:** Run **one** `services/ai` modular monolith (FastAPI + LangGraph) containing clean internal module boundaries (`core`, `storage`, `llm`, `rag`, `agents/{shopping,finance,personal,payment,sales}`, `graphs`, `media`, `evaluation`, `a2a`), enforcing strict auth/ACL at the shared `RepositoryPort` and `ToolRegistry`.
+- **Practitioner Decision:** Run **one** `services/ai` modular monolith (FastAPI + LangGraph) containing clean internal module boundaries (`core`, `storage`, `llm`, `rag`, `tools/*_tools.py`, `graphs/subgraphs.py`, `media`, `evaluation`, `a2a`), enforcing strict auth/ACL at the shared `RepositoryPort` and `ToolRegistry`.
 
 ### Adjustment 2 — Two-Process A2A Sales Server from the Shared `services/ai` Codebase
 - **Critique:** `PLAN.md` mandates a real two-process A2A exchange (`Orchestrator → Sales Agent`) using the official `a2a-sdk`, yet duplicating repository/catalog/auth code into a second repo would cause immediate schema drift.
-- **Practitioner Decision:** Keep Sales Agent (`app.a2a.sales_server`) inside `services/ai` sharing `app.core` and `app.storage`, and launch it as a **separate OS process / container** on port `8002` (`A2A_SALES_URL=http://127.0.0.1:8002`) with its own Agent Card, `merchant_catalog_quote` skill, and HMAC/Bearer peer auth (`A2A_SHARED_SECRET`). If the Sales process is down or times out, the Orchestrator degrades gracefully (`T08`) rather than crashing.
+- **Practitioner Decision:** Keep Sales Agent (`app.sales_a2a_server`) inside `services/ai` sharing `app.core` and `app.storage`, and launch it as a **separate OS process / container** on port `8002` (`A2A_SALES_URL=http://127.0.0.1:8002`) with its own Agent Card, `merchant_catalog_quote` skill, and HMAC/Bearer peer auth (`A2A_SHARED_SECRET`). If the Sales process is down or times out, the Orchestrator degrades gracefully (`T08`) rather than crashing.
 
 ### Adjustment 3 — Zero-Docker `MemoryRepository` with Strict Contract & SQL Parity
 - **Critique:** `PLAN.md` relies heavily on local Supabase (`Postgres + pgvector + RLS`) and Redis. Because Docker Engine is offline on the Windows host (and CI runners shouldn't wait for heavy Supabase containers for unit/contract suites), hard-coupling `services/ai` to a live Postgres socket would block every test.
@@ -72,7 +72,7 @@ To turn `PLAN.md v2.0` into a reliable, fast-iterating system within a 5-day hac
 
 ### Adjustment 7 — `GuardianClient` Port Seam for Independent M1/M2 vs M3 Delivery
 - **Critique:** `PLAN.md` marks `C01–C04` (`M3`) as hard predecessors for `A09` and `B07`. Waiting for M3's Go binary and AP2 verifier before testing the full UI/Orchestrator flow creates critical-path starvation.
-- **Practitioner Decision:** Define an explicit `GuardianClient` port in M1/M2 (`services/ai/app/a2a/guardian_client.py` + typed BFF client in `apps/web`) backed by:
+- **Practitioner Decision:** Define an explicit `GuardianClient` port in M1/M2 (`services/ai/app/clients/guardian_client.py` + typed BFF client in `apps/web`) backed by:
   - `MockGuardianClient`: deterministic state machine (`DRAFT → PROPOSED → REVIEW_REQUIRED → APPROVED → AUTHORIZED → CHECKOUT_PENDING → PAID | DENIED | UNKNOWN`) implementing exact `worked_example.json` rules, `canonical_terms_hash` validation, reservation math, and `provider_call_count` tracking (`0` when denied/unapproved).
   - `HttpGuardianClient`: real HTTP/A2A adapter pointing at `GUARDIAN_INTERNAL_URL=http://127.0.0.1:8080` once M3 is ready.
   Both modes validate against the exact same JSON Schemas in `packages/contracts/schemas/`.

@@ -38,7 +38,7 @@ cd d:\1.Cong_Viec\thi\TRUSTPAY-AI
 ### Verification & Eval Commands
 
 ```powershell
-.\scripts\trustpay.ps1 test           # Backend pytest (97 passed) + Web tsc + Vitest (5 passed) + Next build
+.\scripts\trustpay.ps1 test           # Backend pytest + Web tsc + Vitest + Next build
 .\scripts\trustpay.ps1 test-security  # Security/ACL/A2A/Media tests (49 passed) + M3 boundary & .env check
 .\scripts\trustpay.ps1 eval           # 5-suite offline eval (Routing 70/70, RAG MRR 1.0000, Security 15/15)
 .\scripts\trustpay.ps1 demo           # Seed + 2-process A2A smoke + local stack startup
@@ -59,7 +59,7 @@ pnpm --filter @trustpay/web test:e2e
 
 | Document | Purpose |
 |---|---|
-| [STATUS.md](STATUS.md) | Verified test counts, PASS/FAIL/SKIP/BLOCKED matrix by environment |
+| [STATUS.md](STATUS.md) · [CHANGELOG.md](CHANGELOG.md) | Verified ticket/test matrix (`PASS`/`BLOCKED`) and full change & bugfix log |
 | [docs/api/API.md](docs/api/API.md) | REST, SSE, BFF, Guardian Proxy, and Sales A2A endpoint catalog |
 | [docs/data/DATA_MODEL.md](docs/data/DATA_MODEL.md) | SQL migration ownership (`0001–0099`), RLS, hybrid FTS, and `worked_example` parity |
 | [docs/engineering/RUNBOOK.md](docs/engineering/RUNBOOK.md) | Windows D-drive setup, CLI usage, and troubleshooting |

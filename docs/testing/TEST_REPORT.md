@@ -9,7 +9,7 @@
 
 | Check | Command | Exit Code | Measured Result |
 |---|---|---:|---|
-| Full AI Backend Pytest | `uv run --project services/ai pytest -v` | `0` | **97 passed in 12.78s** (across all 12 test files) |
+| Full AI Backend Pytest | `uv run --project services/ai pytest -v` | `0` | **98 passed** (across all 12 test files) |
 | 2-Process Sales A2A Smoke | `uv run --project services/ai python scripts/smoke/smoke_a2a.py` | `0` | **PASS** (`two_process_verified=true`, `a2a-sdk==1.3.1`) |
 | Offline 5-Suite Evaluation | `uv run --project services/ai python scripts/eval/run_eval.py` | `0` | **Routing 70/70 (100.00%)**, **RAG MRR 1.0000**, **Media 100%**, **Security 15/15** |
 | Concurrent HTTP Read Load (10) | `uvicorn app.main:app` + 10 concurrent `GET`s | `0` | `10` reqs, `0` errors, `p50=57.99 ms`, `p95=59.93 ms` |
@@ -18,11 +18,11 @@
 
 ---
 
-## 2. Pytest Suite Breakdown (`97 passed in 12.78s`)
+## 2. Pytest Suite Breakdown (`98 passed`)
 
 - `services/ai/tests/test_core_and_llm.py` + `services/ai/tests/test_evaluation.py`: Preserved and passed (`27` cases covering config, auth, VND parser, redaction, DeepSeek/Gemini/Mock adapters, validators, bounded repair, `OfflineEvalRunner`).
 - `services/ai/tests/test_contracts_fixtures.py`: Validated all `10` files in `packages/contracts/fixtures/*.json` against `packages/contracts/schemas/*.schema.json` Draft 2020-12 + integer VND float/negative/bool/overflow rejection + `canonical_terms_hash` sensitivity.
-- `services/ai/tests/test_llm_adapters.py`: Verified recursive `reasoning_content` stripping, Gemini JSON `text` fallback, invalid-JSON `ProviderError`, and `AI_PROVIDER_MODE=real` missing-key `DEGRADED` fallback.
+- `services/ai/tests/test_llm_adapters.py`: Verified recursive `reasoning_content` stripping, Gemini JSON `text` fallback, invalid-JSON `ProviderError`, `AI_PROVIDER_MODE=live` -> `real` normalization, and `AI_PROVIDER_MODE=real` missing-key `DEGRADED` fallback.
 - `services/ai/tests/test_rag_ingestion_acl.py`: Verified Unicode NFC, Vietnamese unaccent folding, `256`/`512`/`768` table-safe chunking, atomic `v1 -> v2` stale exclusion (`T04`), and Tenant A/B + owner isolation (`T05`).
 - `services/ai/tests/test_rag_hybrid_rerank_tavily.py`: Verified `dense`/`hybrid`/`hybrid_rerank`, Tavily PII/private firewall & budget cap, and `<untrusted_evidence>` neutralization (`T07`).
 - `services/ai/tests/test_orchestrator_sse.py`: Verified `T01` 5-domain routing, `T02` DAG cycle/depth/task invariants + multi-intent merge, `T03` LangGraph `interrupt()`/`Command(resume=...)`, lossless SSE cursor replay (`Last-Event-ID`/`cursor`), and `T30` budget cap.
