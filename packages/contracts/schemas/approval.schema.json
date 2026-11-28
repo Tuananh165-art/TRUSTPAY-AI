@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/approval.schema.json",
+  "title": "Approval",
+  "description": "Authenticated human approval or rejection bound to an immutable proposal version and terms hash.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "approval_id",
+    "proposal_id",
+    "expected_version",
+    "canonical_terms_hash",
+    "user_ref",
+    "tenant_ref",
+    "action",
+    "nonce",
+    "idempotency_key",
+    "decided_at"
+  ],
+  "properties": {
+    "approval_id": { "type": "string", "minLength": 1 },
+    "proposal_id": { "type": "string", "minLength": 1 },
+    "expected_version": { "type": "integer", "minimum": 1 },
+    "canonical_terms_hash": { "type": "string", "minLength": 1 },
+    "user_ref": { "type": "string", "minLength": 1 },
+    "tenant_ref": { "type": "string", "minLength": 1 },
+    "action": {
+      "type": "string",
+      "enum": ["APPROVE", "REJECT"]
+    },
+    "nonce": { "type": "string", "minLength": 1 },
+    "idempotency_key": { "type": "string", "minLength": 1 },
+    "ui_session_ref": { "type": ["string", "null"] },
+    "reason": { "type": ["string", "null"] },
+    "decided_at": { "type": "string", "format": "date-time" }
+  }
+}

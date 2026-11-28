@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/evidence_ref.schema.json",
+  "title": "EvidenceRef",
+  "description": "Provenance-tracked evidence reference with explicit trust boundary classification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "source_type",
+    "source_uri",
+    "document_version",
+    "span",
+    "retrieved_at",
+    "trust_class"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_type": {
+      "type": "string",
+      "enum": [
+        "knowledge_chunk",
+        "catalog_product",
+        "a2a_quote",
+        "ledger_entry",
+        "order_record",
+        "task_record",
+        "web_search",
+        "media_ocr",
+        "media_stt",
+        "media_qr",
+        "policy_rule"
+      ]
+    },
+    "source_uri": {
+      "type": "string",
+      "minLength": 1
+    },
+    "document_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "span": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retrieved_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "trust_class": {
+      "type": "string",
+      "enum": [
+        "TRUSTED_INTERNAL",
+        "UNTRUSTED_WEB",
+        "UNTRUSTED_A2A_PEER",
+        "UNTRUSTED_USER_MEDIA"
+      ]
+    },
+    "title": {
+      "type": ["string", "null"]
+    },
+    "snippet": {
+      "type": ["string", "null"]
+    },
+    "confidence": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "stale": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

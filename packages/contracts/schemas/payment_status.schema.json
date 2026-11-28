@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/payment_status.schema.json",
+  "title": "PaymentStatus",
+  "description": "Authoritative payment execution state and masked receipt reference.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "payment_id",
+    "order_ref",
+    "state",
+    "provider_mode",
+    "amount_vnd",
+    "currency",
+    "updated_at"
+  ],
+  "properties": {
+    "payment_id": { "type": "string", "minLength": 1 },
+    "proposal_id": { "type": ["string", "null"] },
+    "order_ref": { "type": "string", "minLength": 1 },
+    "state": {
+      "type": "string",
+      "enum": [
+        "AUTHORIZED",
+        "CHECKOUT_PENDING",
+        "PAID",
+        "FAILED",
+        "CANCELLED",
+        "UNKNOWN",
+        "DENIED",
+        "EXPIRED"
+      ]
+    },
+    "provider_mode": {
+      "type": "string",
+      "enum": ["mock", "sepay_sandbox"]
+    },
+    "amount_vnd": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "currency": {
+      "type": "string",
+      "const": "VND"
+    },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "receipt_ref": { "type": ["string", "null"] },
+    "reason_code": { "type": ["string", "null"] },
+    "provider_calls_count": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "reconciled_at": { "type": ["string", "null"], "format": "date-time" }
+  }
+}

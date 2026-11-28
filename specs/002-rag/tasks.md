@@ -1,0 +1,12 @@
+# Task Breakdown `002-rag` (M1: A03, A04, A06, A08)
+
+**Status:** Active · **Owner:** M1 (AI Platform & RAG Lead)
+
+---
+
+| ID | Deps | Est. | Deliverable & Acceptance Criteria | Test IDs |
+|---|---|---|---|---|
+| **A03** | `A01` | 4h | **Migrations, Ingestion & Dual FTS:** Implement `0002_m1_knowledge_rag_memory.sql` (pgvector `768`, `unaccent`, dual GIN FTS, HNSW, RLS, `match_knowledge_chunks_hybrid`), `MemoryRepository` parity, NFC structure-aware chunker, SHA-256 dedup, atomic `doc_version` publish, and seed curated VN fintech FAQ + merchant policies + private doc fixtures. **Accept:** Re-ingesting identical doc is a no-op; updated version marks prior chunks `is_latest=false`; dimension mismatch raises explicit error; Tenant B queries return `0` Tenant A private/tenant chunks. | `T04`, `T05`, `T25` |
+| **A04** | `A03` | 4h | **Hybrid Retrieval, Rerank, Tavily & Ablation:** Implement dense top-20 + dual FTS (`simple` + `unaccent`) top-20 + RRF (`k=60`) + reranker top-8 -> pack 4–6 chunks with `EvidenceRef`; implement guarded Tavily tool (`max 2` calls, PII blocker, `UNTRUSTED_WEB` tag); build 30-query VN RAG gold set & ablation script comparing `dense`, `hybrid`, and `hybrid+rerank` on `Recall@5`, `MRR`, `nDCG@5`, and chunk size (`256/512/768`). **Accept:** Unaccented VN query retrieves accented catalog policy; missing evidence triggers abstain/clarify; injection text in chunk cannot grant permissions. | `T04`, `T07` |
+| **A06** | `A04`, `A05` | 3h | **Scoped Memory, Tool ACL & Versioned Cache:** Implement `POST/GET/DELETE /api/v1/memory` with consent timestamp & TTL; implement `VersionedCache` (`tp:{ns}:{tenant_id}:{scope}:...`) with Redis + in-memory fallback, logout/delete version bump, and explicit refusal to cache financial/payment/approval/auth data. **Accept:** Deleting memory or document immediately invalidates cached retrieval (`T28`); stopping Redis preserves ACL & returns DB results (`T21`). | `T05`, `T21`, `T28` |
+| **A08** | `A04`, `A05` | 4h | **Runtime Evaluation & Offline LangSmith Suite:** Implement deterministic validator (JSON schema, `EvidenceRef.id` set membership, integer VND totals, canonical status check, zero secret/reasoning leak) + Gemini judge (`pass|repair|abstain|review`) + max-2 bounded repair loop using same evidence + redacted LangSmith wrapper (opt-in) + offline eval script on held-out dataset. **Accept:** Fabricated citation or wrong VND total is caught deterministically before output; secret fixture redaction passes `100%` (`T23`). | `T04`, `T20`, `T23` |

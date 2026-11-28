@@ -1,0 +1,23 @@
+{
+  "name": "trustpay-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TRUSTPAY AI — Secure Agentic Fintech Workspace (M1 + M2 Monorepo)",
+  "packageManager": "pnpm@10.11.0",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @trustpay/web dev",
+    "build:web": "pnpm --filter @trustpay/web build",
+    "lint:web": "pnpm --filter @trustpay/web lint",
+    "typecheck:web": "pnpm --filter @trustpay/web typecheck",
+    "test:web": "pnpm --filter @trustpay/web test",
+    "test:e2e": "pnpm --filter @trustpay/web test:e2e",
+    "contracts:validate": "pnpm --filter @trustpay/contracts validate",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint",
+    "test": "pnpm -r test"
+  }
+}

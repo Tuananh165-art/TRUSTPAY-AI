@@ -1,0 +1,48 @@
+# ==============================================================================
+# TRUSTPAY-AI .gitignore
+# Bảo mật: Không bao giờ commit file chứa secret, venv, node_modules, hay media upload
+# ==============================================================================
+
+# Environment & Secrets (Keep .env.example tracked!)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Python virtualenvs, caches & build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Node / Next.js / Playwright
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+apps/web/playwright-report/
+apps/web/test-results/
+playwright-report/
+test-results/
+
+# Databases, local uploads & runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+data/uploads/
+tmp/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+*.log

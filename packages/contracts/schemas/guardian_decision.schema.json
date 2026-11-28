@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/guardian_decision.schema.json",
+  "title": "GuardianDecision",
+  "description": "Deterministic policy verdict from AgentPay Guardian (or M1/M2 mock seam).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "proposal_id",
+    "version",
+    "decision",
+    "reason_codes",
+    "policy_version",
+    "required_actions",
+    "evidence_refs",
+    "decision_at",
+    "reason_summary_vi"
+  ],
+  "properties": {
+    "proposal_id": { "type": "string", "minLength": 1 },
+    "version": { "type": "integer", "minimum": 1 },
+    "decision": {
+      "type": "string",
+      "enum": ["ALLOW_TO_INITIATE_CHECKOUT", "REQUIRE_REVIEW", "DENY"]
+    },
+    "reason_codes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "policy_version": { "type": "string", "minLength": 1 },
+    "required_actions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": { "$ref": "evidence_ref.schema.json" }
+    },
+    "decision_at": { "type": "string", "format": "date-time" },
+    "reason_summary_vi": { "type": "string", "minLength": 1 },
+    "provider_calls_made": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "budget_snapshot": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "budget_vnd",
+        "spent_vnd",
+        "reserved_vnd",
+        "available_vnd",
+        "per_tx_cap_vnd"
+      ],
+      "properties": {
+        "budget_vnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "spent_vnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reserved_vnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available_vnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "per_tx_cap_vnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  }
+}

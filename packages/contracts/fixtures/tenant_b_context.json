@@ -1,0 +1,12 @@
+{
+  "request_id": "req-tenant-b-0001",
+  "user_id": "user-b-personal",
+  "tenant_id": "tenant-b",
+  "session_id": "sess-b-0001",
+  "thread_id": "thread-b-0001",
+  "role": "personal",
+  "locale": "vi-VN",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "auth_source": "demo_session",
+  "issued_at": "2026-11-28T10:00:00Z"
+}

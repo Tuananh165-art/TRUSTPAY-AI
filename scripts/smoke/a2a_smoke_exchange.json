@@ -1,0 +1,142 @@
+{
+  "status": "PASS",
+  "two_process_verified": true,
+  "server_pid": 25408,
+  "client_pid": 20964,
+  "healthz": {
+    "status": "ok",
+    "service": "sales-a2a",
+    "protocol": "a2a-1.0",
+    "sdk": "a2a-sdk==1.3.1",
+    "base_url": "http://127.0.0.1:55355",
+    "payment_mode": "mock"
+  },
+  "agent_card": {
+    "name": "TrustPay Sales Agent (TechShop VN)",
+    "version": "1.0.0",
+    "skills": [
+      "merchant_catalog_quote"
+    ],
+    "interfaces": [
+      {
+        "url": "http://127.0.0.1:55355",
+        "protocol_binding": "JSONRPC",
+        "protocol_version": "1.0"
+      },
+      {
+        "url": "http://127.0.0.1:55355",
+        "protocol_binding": "HTTP+JSON",
+        "protocol_version": "1.0"
+      }
+    ]
+  },
+  "positive_exchange": {
+    "trace": {
+      "timestamp": "2026-11-28T15:20:47.958498+00:00",
+      "protocol": "a2a-1.0",
+      "transport": "JSONRPC",
+      "peer_url": "http://127.0.0.1:55355",
+      "agent_card_path": "/.well-known/agent-card.json",
+      "agent_name": "TrustPay Sales Agent (TechShop VN)",
+      "request_id": "req-smoke-a2a-001",
+      "step_id": "step-sales-quote-001",
+      "context_id": "req-smoke-a2a-001",
+      "task_id": "6955823f-acb7-4194-bd18-b2332c54a46f",
+      "task_state": "TASK_STATE_COMPLETED",
+      "latency_ms": 31.65,
+      "auth_header": "Bearer [REDACTED]",
+      "request_payload": {
+        "tenant_id": "tenant-a",
+        "query": "bàn phím",
+        "quantity": 1,
+        "limit": 5,
+        "max_price_vnd": 1500000
+      },
+      "quotes_count": 2,
+      "evidence_count": 2,
+      "trust_class": "UNTRUSTED_A2A_PEER"
+    },
+    "quotes": [
+      {
+        "quote_id": "quote-40e3a71d52c7",
+        "quote_version": 1,
+        "tenant_id": "tenant-a",
+        "merchant_ref": "merchant-a-techshop",
+        "merchant_display_name": "TechShop VN (Demo)",
+        "merchant_masked_id": "DEMO-TECHSHOP-***88",
+        "sku": "KB-COMPACT-03",
+        "product_name": "Bàn phím cơ Compact 65% Demo",
+        "quantity": 1,
+        "unit_price_vnd": 890000,
+        "fee_vnd": 25000,
+        "total_vnd": 915000,
+        "currency": "VND",
+        "stock_available": 20,
+        "expires_at": "2026-11-28T15:50:47.949525+00:00",
+        "source_evidence_id": "ev-a2a-quote-40e3a71d52c7",
+        "a2a_task_id": "6955823f-acb7-4194-bd18-b2332c54a46f",
+        "quote_hash": "sha256:e3844e19335cac5465bdafa363c8578423f6969a657b80b3590c64317be45a15"
+      },
+      {
+        "quote_id": "quote-3c21268cb384",
+        "quote_version": 1,
+        "tenant_id": "tenant-a",
+        "merchant_ref": "merchant-a-techshop",
+        "merchant_display_name": "TechShop VN (Demo)",
+        "merchant_masked_id": "DEMO-TECHSHOP-***88",
+        "sku": "KB-MECH-01",
+        "product_name": "Bàn phím cơ Keychron K2 Demo",
+        "quantity": 1,
+        "unit_price_vnd": 1200000,
+        "fee_vnd": 30000,
+        "total_vnd": 1230000,
+        "currency": "VND",
+        "stock_available": 12,
+        "expires_at": "2026-11-28T15:50:47.949525+00:00",
+        "source_evidence_id": "ev-a2a-quote-3c21268cb384",
+        "a2a_task_id": "6955823f-acb7-4194-bd18-b2332c54a46f",
+        "quote_hash": "sha256:217d978ad8f532deed25d740bd66f896877367de681c03ea31e22232322b8568"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "ev-a2a-quote-40e3a71d52c7",
+        "source_type": "a2a_quote",
+        "source_uri": "a2a://sales-agent/tenant-a/quotes/quote-40e3a71d52c7",
+        "document_version": "v1",
+        "span": "sku=KB-COMPACT-03;unit_price_vnd=890000;fee_vnd=25000;total_vnd=915000",
+        "retrieved_at": "2026-11-28T15:20:47.948527+00:00",
+        "trust_class": "UNTRUSTED_A2A_PEER",
+        "title": "Báo giá Bàn phím cơ Compact 65% Demo (KB-COMPACT-03)",
+        "snippet": "Bàn phím cơ Compact 65% Demo: đơn giá 890,000đ, phí 25,000đ, tổng 915,000đ (còn 20 sp).",
+        "confidence": 1.0,
+        "stale": false
+      },
+      {
+        "id": "ev-a2a-quote-3c21268cb384",
+        "source_type": "a2a_quote",
+        "source_uri": "a2a://sales-agent/tenant-a/quotes/quote-3c21268cb384",
+        "document_version": "v1",
+        "span": "sku=KB-MECH-01;unit_price_vnd=1200000;fee_vnd=30000;total_vnd=1230000",
+        "retrieved_at": "2026-11-28T15:20:47.948527+00:00",
+        "trust_class": "UNTRUSTED_A2A_PEER",
+        "title": "Báo giá Bàn phím cơ Keychron K2 Demo (KB-MECH-01)",
+        "snippet": "Bàn phím cơ Keychron K2 Demo: đơn giá 1,200,000đ, phí 30,000đ, tổng 1,230,000đ (còn 12 sp).",
+        "confidence": 1.0,
+        "stale": false
+      }
+    ]
+  },
+  "negative_tests": {
+    "ssrf_blocked": {
+      "http://169.254.169.254": "UNTRUSTED_A2A_PEER",
+      "http://10.0.0.5:8002": "UNTRUSTED_A2A_PEER",
+      "https://evil.example.com": "UNTRUSTED_A2A_PEER"
+    },
+    "unauthenticated_http_status": 401,
+    "unauthenticated_error_code": "UNAUTHORIZED",
+    "cross_tenant_blocked": true,
+    "empty_query_task_state": "TASK_STATE_INPUT_REQUIRED",
+    "malformed_payload_task_state": "TASK_STATE_FAILED"
+  }
+}
