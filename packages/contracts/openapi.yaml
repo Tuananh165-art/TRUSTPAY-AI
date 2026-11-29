@@ -1,0 +1,1472 @@
+openapi: 3.1.0
+info:
+  title: TRUSTPAY-AI API
+  version: 1.0.0
+  description: |
+    Canonical OpenAPI 3.1 contract for TRUSTPAY-AI (M1 AI Platform + M2 Domain Assistants + M3 AgentPay Guardian port seam).
+    All money amounts are strictly integer VND in [0, 9007199254740991].
+    User identity and tenant scope are derived from verified server session/JWT, never trusted from client body.
+servers:
+  - url: /api/v1
+    description: Versioned API prefix
+
+security:
+  - BearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe (no secrets)
+      operationId: getHealthz
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /readyz:
+    get:
+      summary: Readiness probe reporting component availability and mock/degraded flags
+      operationId: getReadyz
+      security: []
+      responses:
+        "200":
+          description: Service readiness status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessStatus"
+        "503":
+          description: Critical dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /chat/runs:
+    post:
+      summary: Start an orchestrated multi-agent chat turn
+      operationId: createChatRun
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateChatRunRequest"
+      responses:
+        "202":
+          description: Run accepted and queued/started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatRunHandle"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /chat/runs/{id}/events:
+    get:
+      summary: Stream monotonic-cursor SSE events for a chat run
+      operationId: streamChatRunEvents
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: cursor
+          in: query
+          description: Last seen cursor for reconnect replay
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Server-Sent Events stream of SseEvent frames
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/SseEvent"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /chat/runs/{id}:
+    get:
+      summary: Fetch canonical run status, merged AgentResults, citations, and proposals
+      operationId: getChatRun
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Canonical chat run state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatRunState"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /chat/runs/{id}/clarifications:
+    post:
+      summary: Resume an interrupted run with user clarification answers
+      operationId: submitClarification
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClarificationRequest"
+      responses:
+        "202":
+          description: Run resumed with clarification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatRunHandle"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /knowledge/documents:
+    get:
+      summary: List tenant-accessible knowledge documents
+      operationId: listKnowledgeDocuments
+      responses:
+        "200":
+          description: List of knowledge documents
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KnowledgeDocument"
+    post:
+      summary: Ingest a new or updated knowledge document with ACL and versioning
+      operationId: ingestKnowledgeDocument
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestDocumentRequest"
+      responses:
+        "201":
+          description: Document ingested and indexed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeDocument"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /knowledge/documents/{id}:
+    delete:
+      summary: Delete a knowledge document and invalidate related RAG/cache entries
+      operationId: deleteKnowledgeDocument
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Document deleted and caches invalidated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOutcome"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /memory:
+    get:
+      summary: List user-consented long-term memory preferences
+      operationId: listMemories
+      responses:
+        "200":
+          description: Scoped user memories
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UserMemory"
+    post:
+      summary: Store an explicitly consented long-term user memory preference
+      operationId: createMemory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMemoryRequest"
+      responses:
+        "201":
+          description: Memory stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserMemory"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    delete:
+      summary: Delete one memory item by id query param or purge all user memories
+      operationId: deleteMemories
+      parameters:
+        - name: id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Memory deleted and versioned cache invalidated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOutcome"
+
+  /media/audio:
+    post:
+      summary: Upload audio for Vietnamese STT transcription with provenance and editable result
+      operationId: uploadAudioMedia
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                locale:
+                  type: string
+                  default: vi-VN
+      responses:
+        "201":
+          description: Audio transcribed (untrusted user media pending user confirmation)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MediaExtractionResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /media/image:
+    post:
+      summary: Upload invoice/receipt/QR image for OCR and QR parsing
+      operationId: uploadImageMedia
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                parse_qr:
+                  type: boolean
+                  default: true
+      responses:
+        "201":
+          description: Image OCR/QR parsed with field confidence and mismatch flags
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MediaExtractionResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /media/{id}:
+    get:
+      summary: Retrieve metadata and extracted fields for a non-expired media asset
+      operationId: getMediaAsset
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Media extraction result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MediaExtractionResult"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+    delete:
+      summary: Immediately delete a media asset and its extracted fields
+      operationId: deleteMediaAsset
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Media deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOutcome"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /catalog/products:
+    get:
+      summary: Query tenant-authorized product catalog
+      operationId: listCatalogProducts
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: max_price_vnd
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        "200":
+          description: Authorized catalog items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogProduct"
+
+  /orders/drafts:
+    post:
+      summary: Create an order draft from a verified quote snapshot (does not initiate payment)
+      operationId: createOrderDraft
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderDraftRequest"
+      responses:
+        "201":
+          description: Order draft created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /orders/{id}/confirm:
+    post:
+      summary: Confirm an order draft exactly once (merchant/owner action with expected_version)
+      operationId: confirmOrder
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmVersionRequest"
+      responses:
+        "200":
+          description: Order confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderRecord"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /orders/{id}:
+    get:
+      summary: Retrieve canonical order status
+      operationId: getOrder
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Order record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderRecord"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /tasks:
+    get:
+      summary: List user-owned personal tasks
+      operationId: listTasks
+      responses:
+        "200":
+          description: Task list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TaskRecord"
+
+  /tasks/drafts:
+    post:
+      summary: Create a personal task draft (UTC stored, Asia/Ho_Chi_Minh display)
+      operationId: createTaskDraft
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTaskDraftRequest"
+      responses:
+        "201":
+          description: Task draft created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /tasks/{id}/confirm:
+    post:
+      summary: Confirm an exact task draft once
+      operationId: confirmTask
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmVersionRequest"
+      responses:
+        "200":
+          description: Task confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /reminders:
+    get:
+      summary: List user-owned reminders (including idempotent post-PAID order reminders)
+      operationId: listReminders
+      responses:
+        "200":
+          description: Reminder list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReminderRecord"
+    post:
+      summary: Create a reminder (idempotent by business key or Idempotency-Key)
+      operationId: createReminder
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReminderRequest"
+      responses:
+        "201":
+          description: Reminder created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReminderRecord"
+
+  /finance/summary:
+    get:
+      summary: Get deterministic VND ledger, budget, reserved, and affordability summary
+      operationId: getFinanceSummary
+      parameters:
+        - name: month
+          in: query
+          description: YYYY-MM filter
+          schema:
+            type: string
+            pattern: "^\\d{4}-\\d{2}$"
+        - name: proposed_amount_vnd
+          in: query
+          description: Optional candidate amount in integer VND for deterministic affordability check
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+      responses:
+        "200":
+          description: Authoritative finance summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceSummary"
+
+  /guardian/proposals:
+    post:
+      summary: Create an immutable server-hashed payment proposal
+      operationId: createGuardianProposal
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProposalRequest"
+      responses:
+        "201":
+          description: Immutable proposal created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentProposal"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /guardian/proposals/{id}:
+    get:
+      summary: Get proposal details, exact server terms, and current decision
+      operationId: getGuardianProposal
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Proposal and review context
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalReviewDetail"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /guardian/proposals/{id}/approve:
+    post:
+      summary: Submit trusted UI human approval bound to expected_version and canonical_terms_hash
+      operationId: approveGuardianProposal
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalActionRequest"
+      responses:
+        "200":
+          description: Approval recorded and policy evaluated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalDecisionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /guardian/proposals/{id}/reject:
+    post:
+      summary: Reject a payment proposal (zero provider calls)
+      operationId: rejectGuardianProposal
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalActionRequest"
+      responses:
+        "200":
+          description: Proposal rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalDecisionResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /guardian/proposals/{id}/evaluate:
+    post:
+      summary: Trusted internal/service deterministic policy evaluation
+      operationId: evaluateGuardianProposal
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Deterministic GuardianDecision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuardianDecision"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /guardian/payments/{id}/checkout:
+    post:
+      summary: Trusted internal checkout initiation (requires AUTHORIZED state)
+      operationId: initiateGuardianCheckout
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Checkout initiated (CHECKOUT_PENDING)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /guardian/payments/{id}:
+    get:
+      summary: Get authoritative payment state and masked receipt
+      operationId: getGuardianPayment
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Authoritative payment status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /guardian/payments/{id}/mock-event:
+    post:
+      summary: Apply a deterministic mock provider event (disabled when PAYMENT_MODE!=mock)
+      operationId: applyMockPaymentEvent
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MockPaymentEventRequest"
+      responses:
+        "200":
+          description: Updated authoritative payment status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /guardian/authorizations/{id}/revoke:
+    post:
+      summary: Revoke an unused authorization and block future checkout
+      operationId: revokeGuardianAuthorization
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Authorization revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevocationOutcome"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /audit:
+    get:
+      summary: List scoped immutable audit events for the user or authorized reviewer
+      operationId: listAuditEvents
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Scoped audit trail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 1
+
+  responses:
+    BadRequest:
+      description: Invalid input or schema violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Missing or invalid session credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: Tenant/role/policy violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found within caller scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Stale version, hash mismatch, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Gone:
+      description: Expired or deleted media/resource
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    PayloadTooLarge:
+      description: Uploaded media exceeds configured size limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    VndAmount:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+        details:
+          type: [object, array, "null"]
+
+    HealthStatus:
+      type: object
+      required: [status, service, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        service:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    ReadinessStatus:
+      type: object
+      required: [status, payment_mode, ai_provider_mode, storage_backend, degraded, dependencies]
+      properties:
+        status:
+          type: string
+          enum: [ready, degraded]
+        payment_mode:
+          type: string
+          enum: [mock, sepay_sandbox]
+        ai_provider_mode:
+          type: string
+          enum: [mock, live]
+        storage_backend:
+          type: string
+          enum: [memory, postgres]
+        degraded:
+          type: boolean
+        dependencies:
+          type: object
+          additionalProperties:
+            type: string
+
+    RequestContext:
+      type: object
+      required: [request_id, user_id, tenant_id, session_id, role, locale, timezone]
+      properties:
+        request_id: { type: string }
+        user_id: { type: string }
+        tenant_id: { type: string }
+        session_id: { type: string }
+        thread_id: { type: [string, "null"] }
+        role:
+          type: string
+          enum: [personal, merchant, reviewer, service]
+        locale: { type: string }
+        timezone: { type: string }
+        auth_source:
+          type: string
+          enum: [supabase_jwt, demo_session, service_token]
+        issued_at:
+          type: string
+          format: date-time
+
+    EvidenceRef:
+      type: object
+      required: [id, source_type, source_uri, document_version, span, retrieved_at, trust_class]
+      properties:
+        id: { type: string }
+        source_type:
+          type: string
+          enum: [knowledge_chunk, catalog_product, a2a_quote, ledger_entry, order_record, task_record, web_search, media_ocr, media_stt, media_qr, policy_rule]
+        source_uri: { type: string }
+        document_version: { type: string }
+        span: { type: string }
+        retrieved_at:
+          type: string
+          format: date-time
+        trust_class:
+          type: string
+          enum: [TRUSTED_INTERNAL, UNTRUSTED_WEB, UNTRUSTED_A2A_PEER, UNTRUSTED_USER_MEDIA]
+        title: { type: [string, "null"] }
+        snippet: { type: [string, "null"] }
+        confidence:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+        stale:
+          type: boolean
+
+    AgentResult:
+      type: object
+      required: [request_id, step_id, agent_id, status, summary, facts, evidence, proposals, missing_fields, warnings, errors, metrics]
+      properties:
+        request_id: { type: string }
+        step_id: { type: string }
+        agent_id:
+          type: string
+          enum: [shopping, personal, sales, finance, payment, orchestrator, evaluator]
+        status:
+          type: string
+          enum: [completed, clarify_required, degraded, failed, abstained]
+        summary: { type: string }
+        facts:
+          type: array
+          items:
+            type: object
+            required: [key, value, unit, evidence_ids]
+            properties:
+              key: { type: string }
+              value: { type: [string, number, integer, boolean] }
+              unit: { type: string }
+              evidence_ids:
+                type: array
+                items: { type: string }
+        evidence:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvidenceRef"
+        proposals:
+          type: array
+          items:
+            type: object
+            required: [type, resource_ref, version, requires_confirmation]
+            properties:
+              type:
+                type: string
+                enum: [order_draft, task_draft, payment_proposal, memory_preference]
+              resource_ref: { type: string }
+              version: { type: integer, minimum: 1 }
+              requires_confirmation: { type: boolean }
+        missing_fields:
+          type: array
+          items: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ErrorEnvelope"
+        metrics:
+          type: object
+          required: [latency_ms, tool_calls]
+          properties:
+            latency_ms: { type: integer, minimum: 0 }
+            tool_calls: { type: integer, minimum: 0 }
+            model_id: { type: [string, "null"] }
+            token_count: { type: [integer, "null"] }
+            fallback_used: { type: boolean }
+
+    QuoteSnapshot:
+      type: object
+      required: [quote_id, quote_version, tenant_id, merchant_ref, merchant_display_name, merchant_masked_id, sku, product_name, quantity, unit_price_vnd, fee_vnd, total_vnd, currency, stock_available, expires_at, source_evidence_id, quote_hash]
+      properties:
+        quote_id: { type: string }
+        quote_version: { type: integer, minimum: 1 }
+        tenant_id: { type: string }
+        merchant_ref: { type: string }
+        merchant_display_name: { type: string }
+        merchant_masked_id: { type: string }
+        sku: { type: string }
+        product_name: { type: string }
+        quantity: { type: integer, minimum: 1 }
+        unit_price_vnd: { $ref: "#/components/schemas/VndAmount" }
+        fee_vnd: { $ref: "#/components/schemas/VndAmount" }
+        total_vnd: { $ref: "#/components/schemas/VndAmount" }
+        currency: { type: string, const: VND }
+        stock_available: { type: integer, minimum: 0 }
+        expires_at: { type: string, format: date-time }
+        source_evidence_id: { type: string }
+        a2a_task_id: { type: [string, "null"] }
+        quote_hash: { type: string }
+
+    PaymentProposal:
+      type: object
+      required: [proposal_id, version, request_id, user_ref, tenant_ref, agent_ref, order_ref, merchant_ref, quote_ref, quote_version, items, subtotal_vnd, fee_vnd, total_vnd, currency, state, expires_at, canonical_terms_hash, source_evidence_ids, created_at]
+      properties:
+        proposal_id: { type: string }
+        version: { type: integer, minimum: 1 }
+        request_id: { type: string }
+        user_ref: { type: string }
+        tenant_ref: { type: string }
+        agent_ref: { type: string }
+        order_ref: { type: string }
+        merchant_ref: { type: string }
+        merchant_masked_id: { type: [string, "null"] }
+        quote_ref: { type: string }
+        quote_version: { type: integer, minimum: 1 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [sku, name, quantity, unit_price_vnd, line_total_vnd]
+            properties:
+              sku: { type: string }
+              name: { type: string }
+              quantity: { type: integer, minimum: 1 }
+              unit_price_vnd: { $ref: "#/components/schemas/VndAmount" }
+              line_total_vnd: { $ref: "#/components/schemas/VndAmount" }
+        subtotal_vnd: { $ref: "#/components/schemas/VndAmount" }
+        fee_vnd: { $ref: "#/components/schemas/VndAmount" }
+        total_vnd: { $ref: "#/components/schemas/VndAmount" }
+        currency: { type: string, const: VND }
+        state:
+          type: string
+          enum: [DRAFT, PROPOSED, REVIEW_REQUIRED, APPROVED, AUTHORIZED, CHECKOUT_PENDING, PAID, FAILED, CANCELLED, UNKNOWN, DENIED, EXPIRED]
+        expires_at: { type: string, format: date-time }
+        canonical_terms_hash: { type: string }
+        source_evidence_ids:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+
+    GuardianDecision:
+      type: object
+      required: [proposal_id, version, decision, reason_codes, policy_version, required_actions, evidence_refs, decision_at, reason_summary_vi]
+      properties:
+        proposal_id: { type: string }
+        version: { type: integer, minimum: 1 }
+        decision:
+          type: string
+          enum: [ALLOW_TO_INITIATE_CHECKOUT, REQUIRE_REVIEW, DENY]
+        reason_codes:
+          type: array
+          items: { type: string }
+        policy_version: { type: string }
+        required_actions:
+          type: array
+          items: { type: string }
+        evidence_refs:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvidenceRef"
+        decision_at: { type: string, format: date-time }
+        reason_summary_vi: { type: string }
+        provider_calls_made: { type: integer, minimum: 0 }
+        budget_snapshot:
+          type: [object, "null"]
+          properties:
+            budget_vnd: { $ref: "#/components/schemas/VndAmount" }
+            spent_vnd: { $ref: "#/components/schemas/VndAmount" }
+            reserved_vnd: { $ref: "#/components/schemas/VndAmount" }
+            available_vnd: { $ref: "#/components/schemas/VndAmount" }
+            per_tx_cap_vnd: { $ref: "#/components/schemas/VndAmount" }
+
+    PaymentStatus:
+      type: object
+      required: [payment_id, order_ref, state, provider_mode, amount_vnd, currency, updated_at]
+      properties:
+        payment_id: { type: string }
+        proposal_id: { type: [string, "null"] }
+        order_ref: { type: string }
+        state:
+          type: string
+          enum: [AUTHORIZED, CHECKOUT_PENDING, PAID, FAILED, CANCELLED, UNKNOWN, DENIED, EXPIRED]
+        provider_mode:
+          type: string
+          enum: [mock, sepay_sandbox]
+        amount_vnd: { $ref: "#/components/schemas/VndAmount" }
+        currency: { type: string, const: VND }
+        updated_at: { type: string, format: date-time }
+        receipt_ref: { type: [string, "null"] }
+        reason_code: { type: [string, "null"] }
+        provider_calls_count: { type: integer, minimum: 0 }
+        reconciled_at: { type: [string, "null"], format: date-time }
+
+    SseEvent:
+      type: object
+      required: [event_id, cursor, run_id, event_type, timestamp, payload]
+      properties:
+        event_id: { type: string }
+        cursor: { type: integer, minimum: 1 }
+        run_id: { type: string }
+        event_type:
+          type: string
+          enum: [run.started, agent.started, agent.completed, evidence.ready, clarification.required, proposal.ready, approval.required, payment.pending, payment.paid, payment.denied, payment.unknown, evaluation.completed, run.completed, run.failed]
+        timestamp: { type: string, format: date-time }
+        agent_id: { type: [string, "null"] }
+        step_id: { type: [string, "null"] }
+        payload: { type: object }
+
+    CreateChatRunRequest:
+      type: object
+      required: [message]
+      properties:
+        thread_id: { type: [string, "null"] }
+        message: { type: string, minLength: 1 }
+        media_ids:
+          type: array
+          items: { type: string }
+        preferred_agents:
+          type: array
+          items: { type: string }
+
+    ChatRunHandle:
+      type: object
+      required: [run_id, thread_id, status]
+      properties:
+        run_id: { type: string }
+        thread_id: { type: string }
+        status:
+          type: string
+          enum: [running, waiting_clarification, completed, failed]
+
+    ChatRunState:
+      type: object
+      required: [run_id, thread_id, status, agent_results, citations, proposals]
+      properties:
+        run_id: { type: string }
+        thread_id: { type: string }
+        status:
+          type: string
+          enum: [running, waiting_clarification, completed, failed]
+        final_answer_vi: { type: [string, "null"] }
+        degraded: { type: boolean, default: false }
+        clarification_prompt: { type: [string, "null"] }
+        agent_results:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentResult"
+        citations:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvidenceRef"
+        proposals:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentProposal"
+
+    ClarificationRequest:
+      type: object
+      required: [answers]
+      properties:
+        answers:
+          type: object
+          additionalProperties:
+            type: string
+
+    KnowledgeDocument:
+      type: object
+      required: [id, tenant_id, title, visibility, version, is_latest, created_at]
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        title: { type: string }
+        source_uri: { type: string }
+        visibility:
+          type: string
+          enum: [public, tenant, private]
+        version: { type: integer, minimum: 1 }
+        is_latest: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    IngestDocumentRequest:
+      type: object
+      required: [title, content, visibility]
+      properties:
+        title: { type: string, minLength: 1 }
+        content: { type: string, minLength: 1 }
+        source_uri: { type: string }
+        visibility:
+          type: string
+          enum: [public, tenant, private]
+
+    UserMemory:
+      type: object
+      required: [id, tenant_id, user_id, key, value, scope, consent_recorded_at]
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        user_id: { type: string }
+        key: { type: string }
+        value: { type: string }
+        scope:
+          type: string
+          enum: [session, user_preference]
+        consent_recorded_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+
+    CreateMemoryRequest:
+      type: object
+      required: [key, value, consent_granted]
+      properties:
+        key: { type: string, minLength: 1 }
+        value: { type: string, minLength: 1 }
+        consent_granted: { type: boolean, const: true }
+        ttl_days: { type: integer, minimum: 1, maximum: 365 }
+
+    DeleteOutcome:
+      type: object
+      required: [deleted, resource_id, cache_invalidated]
+      properties:
+        deleted: { type: boolean }
+        resource_id: { type: string }
+        cache_invalidated: { type: boolean }
+
+    MediaExtractionResult:
+      type: object
+      required: [media_id, media_type, trust_class, extracted_fields, expires_at, requires_user_review]
+      properties:
+        media_id: { type: string }
+        media_type:
+          type: string
+          enum: [audio, image]
+        trust_class:
+          type: string
+          const: UNTRUSTED_USER_MEDIA
+        transcript: { type: [string, "null"] }
+        extracted_fields:
+          type: array
+          items:
+            type: object
+            required: [field_name, value, confidence]
+            properties:
+              field_name: { type: string }
+              value: { type: string }
+              confidence: { type: number, minimum: 0, maximum: 1 }
+        mismatch_flags:
+          type: array
+          items: { type: string }
+        expires_at: { type: string, format: date-time }
+        requires_user_review: { type: boolean }
+
+    CatalogProduct:
+      type: object
+      required: [sku, name, tenant_id, merchant_ref, unit_price_vnd, fee_vnd, stock_available, currency]
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        tenant_id: { type: string }
+        merchant_ref: { type: string }
+        unit_price_vnd: { $ref: "#/components/schemas/VndAmount" }
+        fee_vnd: { $ref: "#/components/schemas/VndAmount" }
+        stock_available: { type: integer, minimum: 0 }
+        currency: { type: string, const: VND }
+        category: { type: string }
+
+    CreateOrderDraftRequest:
+      type: object
+      required: [quote_ref, sku, quantity]
+      properties:
+        quote_ref: { type: string }
+        sku: { type: string }
+        quantity: { type: integer, minimum: 1 }
+        note: { type: [string, "null"] }
+
+    OrderRecord:
+      type: object
+      required: [order_id, version, tenant_id, user_id, merchant_ref, status, subtotal_vnd, fee_vnd, total_vnd, currency, created_at]
+      properties:
+        order_id: { type: string }
+        version: { type: integer, minimum: 1 }
+        tenant_id: { type: string }
+        user_id: { type: string }
+        merchant_ref: { type: string }
+        status:
+          type: string
+          enum: [DRAFT, CONFIRMED, CANCELLED, PAID]
+        subtotal_vnd: { $ref: "#/components/schemas/VndAmount" }
+        fee_vnd: { $ref: "#/components/schemas/VndAmount" }
+        total_vnd: { $ref: "#/components/schemas/VndAmount" }
+        currency: { type: string, const: VND }
+        customer_reply_preview_vi: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+
+    ConfirmVersionRequest:
+      type: object
+      required: [expected_version]
+      properties:
+        expected_version: { type: integer, minimum: 1 }
+
+    CreateTaskDraftRequest:
+      type: object
+      required: [title, due_at]
+      properties:
+        title: { type: string, minLength: 1 }
+        due_at: { type: string, format: date-time }
+        timezone: { type: string, default: Asia/Ho_Chi_Minh }
+
+    TaskRecord:
+      type: object
+      required: [task_id, version, user_id, tenant_id, title, due_at, timezone, status]
+      properties:
+        task_id: { type: string }
+        version: { type: integer, minimum: 1 }
+        user_id: { type: string }
+        tenant_id: { type: string }
+        title: { type: string }
+        due_at: { type: string, format: date-time }
+        timezone: { type: string }
+        status:
+          type: string
+          enum: [DRAFT, CONFIRMED, COMPLETED, CANCELLED]
+
+    CreateReminderRequest:
+      type: object
+      required: [title, remind_at]
+      properties:
+        title: { type: string, minLength: 1 }
+        remind_at: { type: string, format: date-time }
+        order_ref: { type: [string, "null"] }
+        payment_id: { type: [string, "null"] }
+
+    ReminderRecord:
+      type: object
+      required: [reminder_id, user_id, tenant_id, title, remind_at, status]
+      properties:
+        reminder_id: { type: string }
+        user_id: { type: string }
+        tenant_id: { type: string }
+        title: { type: string }
+        remind_at: { type: string, format: date-time }
+        order_ref: { type: [string, "null"] }
+        payment_id: { type: [string, "null"] }
+        status:
+          type: string
+          enum: [SCHEDULED, SENT, CANCELLED]
+
+    FinanceSummary:
+      type: object
+      required: [tenant_id, user_id, currency, budget_vnd, spent_vnd, reserved_vnd, available_vnd, per_tx_cap_vnd, category_totals_vnd, is_empty_ledger, as_of]
+      properties:
+        tenant_id: { type: string }
+        user_id: { type: string }
+        currency: { type: string, const: VND }
+        budget_vnd: { $ref: "#/components/schemas/VndAmount" }
+        spent_vnd: { $ref: "#/components/schemas/VndAmount" }
+        reserved_vnd: { $ref: "#/components/schemas/VndAmount" }
+        available_vnd: { $ref: "#/components/schemas/VndAmount" }
+        per_tx_cap_vnd: { $ref: "#/components/schemas/VndAmount" }
+        category_totals_vnd:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/VndAmount"
+        affordability_verdict:
+          type: [string, "null"]
+          enum: [AFFORDABLE, EXCEEDS_AVAILABLE, EXCEEDS_PER_TX_CAP, INSUFFICIENT_DATA, null]
+        is_empty_ledger: { type: boolean }
+        as_of: { type: string, format: date-time }
+
+    CreateProposalRequest:
+      type: object
+      required: [order_ref, quote_ref]
+      properties:
+        order_ref: { type: string }
+        quote_ref: { type: string }
+        agent_ref: { type: string, default: payment }
+
+    ProposalReviewDetail:
+      type: object
+      required: [proposal, decision]
+      properties:
+        proposal:
+          $ref: "#/components/schemas/PaymentProposal"
+        decision:
+          $ref: "#/components/schemas/GuardianDecision"
+
+    ApprovalActionRequest:
+      type: object
+      required: [expected_version, canonical_terms_hash, nonce]
+      properties:
+        expected_version: { type: integer, minimum: 1 }
+        canonical_terms_hash: { type: string, minLength: 1 }
+        nonce: { type: string, minLength: 1 }
+        reason: { type: [string, "null"] }
+
+    ProposalDecisionResponse:
+      type: object
+      required: [proposal, decision]
+      properties:
+        proposal:
+          $ref: "#/components/schemas/PaymentProposal"
+        decision:
+          $ref: "#/components/schemas/GuardianDecision"
+
+    MockPaymentEventRequest:
+      type: object
+      required: [target_state]
+      properties:
+        target_state:
+          type: string
+          enum: [PAID, FAILED, CANCELLED, UNKNOWN]
+        reason_code: { type: [string, "null"] }
+
+    RevocationOutcome:
+      type: object
+      required: [authorization_id, revoked, blocked_future_checkout, revoked_at]
+      properties:
+        authorization_id: { type: string }
+        revoked: { type: boolean }
+        blocked_future_checkout: { type: boolean }
+        revoked_at: { type: string, format: date-time }
+
+    AuditEvent:
+      type: object
+      required: [audit_id, actor_ref, correlation_id, action, outcome, timestamp]
+      properties:
+        audit_id: { type: string }
+        actor_ref: { type: string }
+        correlation_id: { type: string }
+        action: { type: string }
+        outcome: { type: string }
+        reason_codes:
+          type: array
+          items: { type: string }
+        timestamp: { type: string, format: date-time }

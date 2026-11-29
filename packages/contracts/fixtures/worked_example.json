@@ -1,0 +1,51 @@
+{
+  "fixture_version": "2.0",
+  "tenant_id": "tenant-a",
+  "user_id": "user-a-personal",
+  "currency": "VND",
+  "budget": {
+    "budget_vnd": 3000000,
+    "spent_vnd": 600000,
+    "reserved_vnd": 100000,
+    "available_vnd": 2300000,
+    "per_tx_cap_vnd": 1500000
+  },
+  "quotes": [
+    {
+      "sku": "KB-MECH-01",
+      "product_name": "Bàn phím cơ Keychron K2 Pro (Brown Switch)",
+      "merchant_ref": "merchant-a-techshop",
+      "unit_price_vnd": 1200000,
+      "fee_vnd": 30000,
+      "total_vnd": 1230000,
+      "expected_policy_result": "PASS",
+      "expected_decision": "ALLOW_TO_INITIATE_CHECKOUT",
+      "remaining_after_reserve_vnd": 1070000,
+      "reason": "total_vnd (1,230,000) <= per_tx_cap_vnd (1,500,000) and <= available_vnd (2,300,000)"
+    },
+    {
+      "sku": "KB-PRO-02",
+      "product_name": "Bàn phím cơ Custom Aluminium 75%",
+      "merchant_ref": "merchant-a-techshop",
+      "unit_price_vnd": 1450000,
+      "fee_vnd": 60000,
+      "total_vnd": 1510000,
+      "expected_policy_result": "EXCEEDS_CAP",
+      "expected_decision": "DENY",
+      "reason_code": "PER_TX_CAP_EXCEEDED",
+      "reason": "total_vnd (1,510,000) > per_tx_cap_vnd (1,500,000) even though <= available_vnd (2,300,000)"
+    },
+    {
+      "sku": "KB-COMPACT-03",
+      "product_name": "Bàn phím cơ Compact 65% Silent",
+      "merchant_ref": "merchant-a-techshop",
+      "unit_price_vnd": 890000,
+      "fee_vnd": 25000,
+      "total_vnd": 915000,
+      "expected_policy_result": "PASS",
+      "expected_decision": "ALLOW_TO_INITIATE_CHECKOUT",
+      "remaining_after_reserve_vnd": 1385000,
+      "reason": "total_vnd (915,000) <= per_tx_cap_vnd (1,500,000) and <= available_vnd (2,300,000)"
+    }
+  ]
+}

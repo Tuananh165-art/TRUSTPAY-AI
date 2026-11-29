@@ -1,0 +1,20 @@
+{
+  "quote_id": "quote-a-kb-mech-01-v1",
+  "quote_version": 1,
+  "tenant_id": "tenant-a",
+  "merchant_ref": "merchant-a-techshop",
+  "merchant_display_name": "TechShop Demo Hà Nội",
+  "merchant_masked_id": "TECHSHOP-***-A1",
+  "sku": "KB-MECH-01",
+  "product_name": "Bàn phím cơ Keychron K2 Pro (Brown Switch)",
+  "quantity": 1,
+  "unit_price_vnd": 1200000,
+  "fee_vnd": 30000,
+  "total_vnd": 1230000,
+  "currency": "VND",
+  "stock_available": 12,
+  "expires_at": "2026-12-31T16:59:59Z",
+  "source_evidence_id": "ev-a2a-quote-kb-mech-01",
+  "a2a_task_id": "a2a-task-kb-mech-01",
+  "quote_hash": "sha256:quote00000000000000000000000000000000000000000000000000000000001"
+}
