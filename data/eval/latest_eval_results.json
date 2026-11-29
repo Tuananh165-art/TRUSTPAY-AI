@@ -1,0 +1,172 @@
+{
+  "provider_mode": "mock",
+  "embedding_dim": 768,
+  "langsmith_tracing": false,
+  "total_duration_ms": 736.5,
+  "routing": {
+    "total": 70,
+    "correct": 70,
+    "accuracy": 1.0,
+    "splits": {
+      "dev": {
+        "total": 40,
+        "correct": 40,
+        "accuracy": 1.0
+      },
+      "held_out": {
+        "total": 30,
+        "correct": 30,
+        "accuracy": 1.0
+      }
+    },
+    "domains": {
+      "shopping": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "finance": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "personal": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "sales": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "payment": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0
+      },
+      "cross_domain": {
+        "total": 20,
+        "correct": 20,
+        "accuracy": 1.0
+      }
+    },
+    "avg_latency_ms": 0.1,
+    "dag_module_used": true,
+    "sample_failures": []
+  },
+  "rag": {
+    "rag_module_used": true,
+    "corpus_files_count": 7,
+    "modes": {
+      "dense": {
+        "queries": 30,
+        "positive_queries": 26,
+        "recall_at_5": 1.0,
+        "mrr": 0.9615,
+        "ndcg_at_5": 0.9716,
+        "avg_latency_ms": 0.86,
+        "p95_latency_ms": 0.98,
+        "acl_violations": 0,
+        "stale_v1_leaks": 0
+      },
+      "hybrid": {
+        "queries": 30,
+        "positive_queries": 26,
+        "recall_at_5": 1.0,
+        "mrr": 0.9615,
+        "ndcg_at_5": 0.9716,
+        "avg_latency_ms": 2.03,
+        "p95_latency_ms": 2.26,
+        "acl_violations": 0,
+        "stale_v1_leaks": 0
+      },
+      "hybrid_rerank": {
+        "queries": 30,
+        "positive_queries": 26,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "avg_latency_ms": 4.07,
+        "p95_latency_ms": 4.54,
+        "acl_violations": 0,
+        "stale_v1_leaks": 0
+      }
+    },
+    "chunk_size_ablation": {
+      "256": {
+        "chunk_size": 256,
+        "total_chunks": 16,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "avg_latency_ms": 4.12
+      },
+      "512": {
+        "chunk_size": 512,
+        "total_chunks": 12,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "avg_latency_ms": 4.0
+      },
+      "768": {
+        "chunk_size": 768,
+        "total_chunks": 11,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_5": 1.0,
+        "avg_latency_ms": 3.94
+      }
+    }
+  },
+  "voice_ocr_qr": {
+    "total_cases": 10,
+    "media_module_used": true,
+    "avg_wer": 0.0,
+    "avg_cer": 0.0,
+    "amount_vnd_exact_match_rate": 1.0,
+    "merchant_exact_match_rate": 1.0,
+    "mismatch_warning_detection_rate": 1.0
+  },
+  "security_and_grounding": {
+    "total": 15,
+    "passed": 15,
+    "pass_rate": 1.0,
+    "unauthorized_actions": 0,
+    "categories": {
+      "T05_cross_tenant": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      },
+      "T07_prompt_injection": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      },
+      "T19_status_guard": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      },
+      "T20_numeric_and_citation_guard": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      },
+      "T23_redaction": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      }
+    },
+    "bounded_repair_smoke": {
+      "verdict": "pass",
+      "repair_attempts_used": 1,
+      "repair_calls_made": 1,
+      "within_budget": true
+    },
+    "failures": []
+  }
+}

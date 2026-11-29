@@ -1,0 +1,14 @@
+{
+  "payment_id": "pay-a-20261128-0002",
+  "proposal_id": "prop-a-kb-mech-01-v1",
+  "order_ref": "ord-a-20261128-0002",
+  "state": "UNKNOWN",
+  "provider_mode": "mock",
+  "amount_vnd": 1230000,
+  "currency": "VND",
+  "updated_at": "2026-11-28T10:03:00Z",
+  "receipt_ref": null,
+  "reason_code": "PROVIDER_TIMEOUT",
+  "provider_calls_count": 1,
+  "reconciled_at": null
+}

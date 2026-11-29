@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/agent_result.schema.json",
+  "title": "AgentResult",
+  "description": "Typed output emitted by each domain assistant or orchestrator node.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "step_id",
+    "agent_id",
+    "status",
+    "summary",
+    "facts",
+    "evidence",
+    "proposals",
+    "missing_fields",
+    "warnings",
+    "errors",
+    "metrics"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "step_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent_id": {
+      "type": "string",
+      "enum": [
+        "shopping",
+        "personal",
+        "sales",
+        "finance",
+        "payment",
+        "orchestrator",
+        "evaluator"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "clarify_required",
+        "degraded",
+        "failed",
+        "abstained"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "unit", "evidence_ids"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "value": { "type": ["string", "number", "integer", "boolean"] },
+          "unit": { "type": "string" },
+          "evidence_ids": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": { "$ref": "evidence_ref.schema.json" }
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "resource_ref", "version", "requires_confirmation"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "order_draft",
+              "task_draft",
+              "payment_proposal",
+              "memory_preference"
+            ]
+          },
+          "resource_ref": { "type": "string", "minLength": 1 },
+          "version": { "type": "integer", "minimum": 1 },
+          "requires_confirmation": { "type": "boolean" }
+        }
+      }
+    },
+    "missing_fields": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "error_envelope.schema.json" }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latency_ms", "tool_calls"],
+      "properties": {
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "model_id": { "type": ["string", "null"] },
+        "token_count": { "type": ["integer", "null"], "minimum": 0 },
+        "fallback_used": { "type": "boolean", "default": false }
+      }
+    }
+  }
+}

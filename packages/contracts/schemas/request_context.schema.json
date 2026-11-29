@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trustpay.ai/schemas/request_context.schema.json",
+  "title": "RequestContext",
+  "description": "Server-derived authenticated execution context for every API call, agent step, and storage query.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "user_id",
+    "tenant_id",
+    "session_id",
+    "role",
+    "locale",
+    "timezone"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique correlation ID for request tracing and audit."
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical user identifier derived from verified session/token."
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Tenant isolation identifier derived from verified session/membership."
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "thread_id": {
+      "type": ["string", "null"],
+      "description": "Conversation thread identifier for LangGraph checkpoints."
+    },
+    "role": {
+      "type": "string",
+      "enum": ["personal", "merchant", "reviewer", "service"]
+    },
+    "locale": {
+      "type": "string",
+      "default": "vi-VN",
+      "minLength": 2
+    },
+    "timezone": {
+      "type": "string",
+      "default": "Asia/Ho_Chi_Minh",
+      "minLength": 1
+    },
+    "auth_source": {
+      "type": "string",
+      "enum": ["supabase_jwt", "demo_session", "service_token"],
+      "default": "demo_session"
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@trustpay/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared OpenAPI 3.1, JSON Schema (Draft 2020-12), TypeScript types, and canonical fixtures for TRUSTPAY-AI",
+  "main": "./ts/index.ts",
+  "types": "./ts/index.ts",
+  "exports": {
+    ".": "./ts/index.ts"
+  },
+  "scripts": {
+    "validate": "node -e \"const fs=require('fs'),path=require('path'); for (const dir of ['schemas','fixtures']) { for (const f of fs.readdirSync(dir)) { if (f.endsWith('.json')) JSON.parse(fs.readFileSync(path.join(dir,f),'utf8')); } } console.log('All JSON schemas and fixtures parsed cleanly.');\"",
+    "typecheck": "echo \"@trustpay/contracts types checked via consuming apps or tsc\""
+  }
+}
