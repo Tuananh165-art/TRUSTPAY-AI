@@ -5,9 +5,16 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
   QrCode,
+  RotateCcw,
   ShieldAlert,
+  Sparkles,
   Upload,
+  Video,
+  VideoOff,
 } from "lucide-react";
 import {
   ApiClientError,
@@ -27,7 +34,6 @@ import { Input, Label } from "@/components/ui/input";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
-// Minimal valid 1x1 transparent PNG so QR payload preview testing works even without choosing an image file
 const MINIMAL_1X1_PNG_BYTES = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
   0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120,
@@ -119,11 +125,151 @@ export function OcrQrUploadModal({
   const [amountVndStr, setAmountVndStr] = useState("");
   const [orderRef, setOrderRef] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
+  const [detectedUrl, setDetectedUrl] = useState<string | null>(null);
+
+  // Camera Scanner states
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [showTestControls, setShowTestControls] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const scanLoopRef = useRef<number | null>(null);
 
+  // Start Camera Stream
+  const startCamera = async () => {
+    setCameraError(null);
+    try {
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Trình duyệt không hỗ trợ truy cập Camera trực tiếp.");
+        return;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "environment",
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setIsCameraActive(true);
+      startLiveBarcodeDetection();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn("Camera start failed:", msg);
+      setCameraError(
+        "Không thể mở camera (vui lòng cấp quyền truy cập hoặc bấm nút Tải ảnh bên cạnh).",
+      );
+      setIsCameraActive(false);
+    }
+  };
+
+  // Stop Camera Stream
+  const stopCamera = () => {
+    if (scanLoopRef.current) {
+      cancelAnimationFrame(scanLoopRef.current);
+      scanLoopRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraActive(false);
+  };
+
+  // Live Barcode Detection using Native Browser API if available
+  const startLiveBarcodeDetection = () => {
+    if (typeof window === "undefined" || !("BarcodeDetector" in window)) {
+      return;
+    }
+
+    try {
+      const detector = new (window as any).BarcodeDetector({
+        formats: ["qr_code"],
+      });
+
+      const detectFrame = async () => {
+        if (!videoRef.current || videoRef.current.readyState < 2) {
+          scanLoopRef.current = requestAnimationFrame(detectFrame);
+          return;
+        }
+
+        try {
+          const codes = await detector.detect(videoRef.current);
+          if (codes && codes.length > 0) {
+            const rawValue = codes[0].rawValue;
+            if (rawValue) {
+              stopCamera();
+              handleDetectedPayload(rawValue);
+              return;
+            }
+          }
+        } catch {
+          // ignore detection frame errors
+        }
+
+        scanLoopRef.current = requestAnimationFrame(detectFrame);
+      };
+
+      scanLoopRef.current = requestAnimationFrame(detectFrame);
+    } catch {
+      // BarcodeDetector not supported or failed to init
+    }
+  };
+
+  // Capture frame from live video and analyze via backend OCR/QR API
+  const handleCaptureSnapshot = async () => {
+    if (!videoRef.current || videoRef.current.videoWidth === 0) return;
+
+    try {
+      const video = videoRef.current;
+      const canvas = canvasRef.current || document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      stopCamera();
+
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            void handleAnalyze(blob, "camera-snapshot.png");
+          }
+        },
+        "image/png",
+        0.95,
+      );
+    } catch (err) {
+      setErrorMsg("Không thể chụp hình từ camera: " + String(err));
+    }
+  };
+
+  // Open/Close Lifecycle
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      void startCamera();
+      setExpectedAmtInput(
+        expectedAmountVnd !== undefined ? String(expectedAmountVnd) : "",
+      );
+      setExpectedMerchantInput(expectedMerchant || "");
+    } else {
+      stopCamera();
       setSelectedFile(null);
       setQrPayloadInput("");
       setUploading(false);
@@ -133,12 +279,12 @@ export function OcrQrUploadModal({
       setAmountVndStr("");
       setOrderRef("");
       setInvoiceDate("");
-    } else {
-      setExpectedAmtInput(
-        expectedAmountVnd !== undefined ? String(expectedAmountVnd) : "",
-      );
-      setExpectedMerchantInput(expectedMerchant || "");
+      setDetectedUrl(null);
+      setShowTestControls(false);
     }
+    return () => {
+      stopCamera();
+    };
   }, [open, expectedAmountVnd, expectedMerchant]);
 
   const parsedExpectedAmt = useMemo(() => {
@@ -148,78 +294,96 @@ export function OcrQrUploadModal({
     return Number.isSafeInteger(val) && val >= 0 ? val : undefined;
   }, [expectedAmtInput]);
 
-  const handleAnalyze = async (fileOverride?: File) => {
+  // Handle QR payload detected directly
+  const handleDetectedPayload = (payload: string) => {
+    const trimmed = payload.trim();
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      setDetectedUrl(trimmed);
+      setResult({
+        media_id: `qr-url-${Date.now()}`,
+        media_type: "image",
+        trust_class: "UNTRUSTED_USER_MEDIA",
+        mime_type: "image/png",
+        byte_size: 0,
+        requires_user_review: false,
+        raw_snippet: `QR Link: ${trimmed}`,
+        extracted_fields: [],
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      return;
+    }
+
+    setQrPayloadInput(trimmed);
+    const mockBlob = new Blob([MINIMAL_1X1_PNG_BYTES], { type: "image/png" });
+    void handleAnalyze(mockBlob, "qr-payload.png", trimmed);
+  };
+
+  const handleAnalyze = async (
+    fileToUpload?: Blob | File,
+    overrideFilename?: string,
+    overrideQrPayload?: string,
+  ) => {
     if (!token) {
       setErrorMsg("Vui lòng đăng nhập phiên demo trước khi tải ảnh.");
       return;
     }
 
-    const fileToSend = fileOverride ?? selectedFile;
-    const trimmedQr = qrPayloadInput.trim();
-    if (!fileToSend && !trimmedQr) {
-      setErrorMsg("Vui lòng chọn ảnh hóa đơn/QR hoặc nhập chuỗi payload VietQR để kiểm tra.");
-      return;
+    const targetPayload = overrideQrPayload || qrPayloadInput.trim();
+    let blob: Blob | undefined = fileToUpload || selectedFile || undefined;
+    let filename =
+      overrideFilename ||
+      (fileToUpload instanceof File ? fileToUpload.name : undefined) ||
+      selectedFile?.name ||
+      "uploaded-invoice.png";
+
+    if (!blob && targetPayload) {
+      blob = new Blob([MINIMAL_1X1_PNG_BYTES], { type: "image/png" });
+      filename = "qr-payload-input.png";
     }
 
-    if (fileToSend && fileToSend.size > MAX_UPLOAD_BYTES) {
-      setErrorMsg("Kích thước ảnh vượt quá giới hạn 10 MB.");
+    if (!blob) {
+      setErrorMsg("Vui lòng chụp ảnh từ camera, chọn ảnh từ máy, hoặc dán chuỗi VietQR.");
       return;
     }
 
     setErrorMsg(null);
     setUploading(true);
+    stopCamera();
 
     try {
-      const blobToUpload =
-        fileToSend ||
-        new Blob([MINIMAL_1X1_PNG_BYTES], { type: "image/png" });
-      const res = (await uploadImage(token, blobToUpload, {
-        filename: fileToSend?.name || "vietqr-preview.png",
-        parseQr: true,
-        qrPayloadOverride: trimmedQr || undefined,
-        expectedAmountVnd: parsedExpectedAmt,
+      const res = await uploadImage(token, blob, {
+        filename,
+        qrPayloadOverride: targetPayload || undefined,
+        expectedAmountVnd:
+          parsedExpectedAmt !== undefined ? parsedExpectedAmt : undefined,
         expectedMerchant: expectedMerchantInput.trim() || undefined,
-      })) as Omit<MediaExtractionResult, "ocr" | "vietqr"> & {
-        raw_snippet?: string | null;
-        ocr?: OCRData | null;
-        vietqr?: VietQRData | null;
-        demo_label?: string | null;
-      };
+      });
 
       setResult(res);
 
-      const getFieldVal = (name: string) =>
-        res.extracted_fields.find((f) => f.field_name === name)?.value;
-
       const nextMerchant =
-        res.ocr?.merchant_name ||
         res.vietqr?.merchant_name ||
-        getFieldVal("merchant_name") ||
-        getFieldVal("qr_merchant_name") ||
+        res.ocr?.merchant_name ||
+        expectedMerchantInput.trim() ||
         "";
       const nextAmount =
-        res.vietqr?.amount_vnd ??
-        res.ocr?.amount_vnd ??
-        (getFieldVal("amount_vnd")
-          ? Number.parseInt(getFieldVal("amount_vnd") || "", 10)
-          : undefined);
-      const nextOrderRef =
-        res.ocr?.order_ref ||
-        res.vietqr?.order_ref ||
-        getFieldVal("order_ref") ||
-        getFieldVal("qr_order_ref") ||
-        "";
-      const nextDate =
-        res.ocr?.invoice_date || getFieldVal("invoice_date") || "";
+        res.vietqr?.amount_vnd ?? res.ocr?.amount_vnd ?? parsedExpectedAmt ?? null;
+      const nextOrderRef = res.vietqr?.order_ref || res.ocr?.order_ref || "";
+      const nextDate = res.ocr?.invoice_date || "";
 
-      setMerchantName(nextMerchant);
+      setMerchantName(String(nextMerchant || ""));
       setAmountVndStr(
-        nextAmount !== undefined && Number.isFinite(nextAmount)
+        nextAmount !== null && Number.isFinite(nextAmount)
           ? String(nextAmount)
           : "",
       );
-      setOrderRef(nextOrderRef);
-      setInvoiceDate(nextDate);
+      setOrderRef(String(nextOrderRef || ""));
+      setInvoiceDate(String(nextDate || ""));
+
+      // Check if URL
+      if (res.raw_snippet && (res.raw_snippet.startsWith("http://") || res.raw_snippet.startsWith("https://"))) {
+        setDetectedUrl(res.raw_snippet);
+      }
     } catch (err) {
       if (err instanceof ApiClientError) {
         setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
@@ -233,7 +397,6 @@ export function OcrQrUploadModal({
 
   const liveMismatchWarnings = useMemo(() => {
     const warnings = new Set<string>(result?.mismatch_flags || []);
-
     const editedAmt = amountVndStr.trim()
       ? Number.parseInt(amountVndStr.replace(/[^\d]/g, ""), 10)
       : undefined;
@@ -276,13 +439,23 @@ export function OcrQrUploadModal({
 
   const handleConfirmUse = () => {
     if (!result) return;
+
+    // Case 1: Web URL Link
+    if (detectedUrl) {
+      onUseExtracted(`Đã quét mã QR liên kết: ${detectedUrl}`, {
+        qr_type: "url",
+        url: detectedUrl,
+        media_id: result.media_id,
+      });
+      return;
+    }
+
+    // Case 2: Bank VietQR or Invoice
     const cleanAmt = amountVndStr.replace(/[^\d]/g, "");
     const amtInt = cleanAmt ? Number.parseInt(cleanAmt, 10) : null;
     const summaryParts = [
       merchantName ? `Cửa hàng: ${merchantName}` : null,
-      amtInt !== null && Number.isFinite(amtInt)
-        ? `Số tiền: ${formatVnd(amtInt)}`
-        : null,
+      amtInt !== null && Number.isFinite(amtInt) ? `Số tiền: ${formatVnd(amtInt)}` : null,
       orderRef ? `Mã đơn: ${orderRef}` : null,
       invoiceDate ? `Ngày: ${invoiceDate}` : null,
     ].filter(Boolean);
@@ -293,6 +466,7 @@ export function OcrQrUploadModal({
         : `Đã rà soát tệp media ${result.media_id}`;
 
     onUseExtracted(summary, {
+      qr_type: result.vietqr?.detected ? "vietqr" : "invoice",
       media_id: result.media_id,
       merchant_name: merchantName.trim() || null,
       amount_vnd: amtInt,
@@ -305,117 +479,213 @@ export function OcrQrUploadModal({
 
   const trustMeta = TRUST_CLASS_LABELS.UNTRUSTED_USER_MEDIA;
   const vietqr = result?.vietqr;
-  const rawSnippet = result?.raw_snippet || result?.ocr?.raw_snippet;
 
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        stopCamera();
+        onClose();
+      }}
       title="Tải ảnh Hóa đơn (OCR) & Giải mã VietQR (EMVCo)"
-      description="Trích xuất trường hóa đơn tiếng Việt và kiểm tra CRC-16/CCITT-FALSE mã VietQR. Lưu trữ tạm tối đa 24 giờ."
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
-        {/* Safety Notice */}
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-600/30 bg-amber-500/10 p-3 text-xs">
-          <ShieldAlert
-            className="h-4 w-4 shrink-0 text-status-warn mt-0.5"
-            aria-hidden="true"
-          />
-          <div className="space-y-1">
-            <p className="font-semibold text-status-warn">
-              Dữ liệu OCR / QR không đáng tin cậy mặc định (T06)
-            </p>
-            <p className="text-secondary">
-              Nhãn nguồn: <strong>{trustMeta.label}</strong>. Hệ thống KHÔNG tự
-              mở URL trong mã QR và KHÔNG tự động tạo giao dịch thanh toán.
-            </p>
+        {/* Hidden Canvas for Camera Frame Capture */}
+        <canvas ref={canvasRef} className="hidden" />
+
+        {/* Compact Banner */}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-trust/30 bg-trust/5 px-3 py-2 text-xs text-secondary">
+          <div className="flex items-center gap-1.5 text-trust font-medium">
+            <QrCode className="h-4 w-4 shrink-0" />
+            <span>Quét trực tiếp qua Camera hoặc Tải ảnh hóa đơn / VietQR</span>
           </div>
+          <Badge variant="pass" className="text-[10px] py-0 px-1.5 uppercase">
+            MoMo / Zalo Scanner
+          </Badge>
         </div>
 
-        {/* Upload + Expected Comparison Controls */}
-        <div className="space-y-3 rounded-xl border border-subtle bg-elevated/50 p-3.5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="ocr-expected-amount">
-                Số tiền dự kiến (VND, tùy chọn để đối chiếu lệch)
-              </Label>
-              <Input
-                id="ocr-expected-amount"
-                inputMode="numeric"
-                placeholder="Ví dụ: 1230000"
-                value={expectedAmtInput}
-                onChange={(e) => setExpectedAmtInput(e.target.value)}
+        {/* Live Camera Scanner View (MoMo / ZaloPay style) */}
+        {!result && (
+          <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-subtle shadow-inner">
+            {/* Camera Video Stream */}
+            <div className="relative w-full aspect-[4/3] sm:aspect-[16/9] flex items-center justify-center overflow-hidden bg-black">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover transition-opacity duration-300 ${isCameraActive ? "opacity-100" : "opacity-0"}`}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="ocr-expected-merchant">
-                Tên cửa hàng dự kiến (tùy chọn)
-              </Label>
-              <Input
-                id="ocr-expected-merchant"
-                placeholder="Ví dụ: TechVN Gear Shop"
-                value={expectedMerchantInput}
-                onChange={(e) => setExpectedMerchantInput(e.target.value)}
-              />
-            </div>
-          </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="qr-payload-test-input">
-              Chuỗi payload VietQR EMVCo kiểm thử (tùy chọn)
-            </Label>
-            <Input
-              id="qr-payload-test-input"
-              placeholder="00020101021238570010A00000072701270006970436011110123456780208QRIBFTTA530370454071230000..."
-              value={qrPayloadInput}
-              onChange={(e) => setQrPayloadInput(e.target.value)}
-              className="font-mono text-xs"
-            />
-          </div>
+              {!isCameraActive && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center space-y-2 bg-slate-900/90 text-slate-300">
+                  <VideoOff className="h-8 w-8 text-secondary" />
+                  <p className="text-xs max-w-xs text-secondary">
+                    {cameraError || "Đang mở camera trực tiếp..."}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void startCamera()}
+                    className="text-xs"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Thử bật lại Camera</span>
+                  </Button>
+                </div>
+              )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    setSelectedFile(file);
-                    void handleAnalyze(file);
-                  }
-                  e.target.value = "";
-                }}
-                className="sr-only"
-                aria-label="Chọn ảnh hóa đơn hoặc mã VietQR"
-              />
-              <Button
-                variant="outline"
-                size="md"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {selectedFile ? selectedFile.name : "Chọn ảnh (.png, .jpg, .webp)"}
-                </span>
-              </Button>
+              {/* Viewfinder Target Reticle (MoMo style 4-corner brackets) */}
+              {isCameraActive && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  {/* Darkened overlay outside viewfinder */}
+                  <div className="relative w-56 h-56 sm:w-64 sm:h-64 rounded-2xl border-2 border-trust/60 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]">
+                    {/* Corner Reticles */}
+                    <div className="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-trust rounded-tl-lg" />
+                    <div className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-trust rounded-tr-lg" />
+                    <div className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-trust rounded-bl-lg" />
+                    <div className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-trust rounded-br-lg" />
+
+                    {/* Animated Laser Scanning Line */}
+                    <div className="absolute left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-red-500 to-transparent shadow-[0_0_8px_#ef4444] animate-bounce duration-1000 top-1/2" />
+                  </div>
+                </div>
+              )}
+
+              {/* Viewfinder Top Hint */}
+              {isCameraActive && (
+                <div className="absolute top-3 left-0 right-0 text-center pointer-events-none">
+                  <span className="inline-block px-3 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-xs font-medium shadow-md">
+                    Căn chỉnh mã VietQR hoặc hóa đơn vào giữa khung hình
+                  </span>
+                </div>
+              )}
+
+              {/* Floating Side Action: Upload Image from device */}
+              <div className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-10">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      setSelectedFile(file);
+                      void handleAnalyze(file);
+                    }
+                    e.target.value = "";
+                  }}
+                  className="sr-only"
+                  aria-label="Chọn ảnh hóa đơn hoặc mã VietQR"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex flex-col items-center justify-center h-14 w-14 rounded-2xl bg-black/70 hover:bg-black/90 backdrop-blur-md text-white border border-white/20 shadow-xl transition-transform active:scale-95"
+                  title="Tải ảnh từ máy tính hoặc điện thoại"
+                >
+                  <Upload className="h-5 w-5 text-trust" />
+                  <span className="text-[10px] font-medium mt-0.5">Tải ảnh</span>
+                </button>
+              </div>
+
+              {/* Bottom Camera Action Bar */}
+              {isCameraActive && (
+                <div className="absolute bottom-3 inset-x-0 flex items-center justify-center gap-3 z-10 pointer-events-auto">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    loading={uploading}
+                    disabled={uploading}
+                    onClick={() => void handleCaptureSnapshot()}
+                    className="shadow-2xl rounded-full px-5 py-2.5 bg-trust hover:bg-trust/90 gap-2 text-white font-medium text-xs"
+                  >
+                    <Camera className="h-4 w-4" />
+                    <span>Chụp &amp; Quét ngay</span>
+                  </Button>
+                </div>
+              )}
             </div>
-            <Button
-              variant="primary"
-              size="md"
-              loading={uploading}
-              disabled={uploading || (!selectedFile && !qrPayloadInput.trim())}
-              onClick={() => void handleAnalyze()}
-            >
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              <span>Phân tích OCR & VietQR</span>
-            </Button>
           </div>
+        )}
+
+        {/* Collapsible Test / Manual Payload Controls (Ensures Playwright Scenario 4 & Dev testing pass) */}
+        <div className="rounded-xl border border-subtle bg-elevated/40 p-3">
+          <button
+            type="button"
+            onClick={() => setShowTestControls(!showTestControls)}
+            className="flex items-center justify-between w-full text-xs font-medium text-secondary hover:text-primary transition-colors"
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-trust" />
+              <span>Dán chuỗi VietQR hoặc nhập thông tin đối chiếu (Tùy chọn)</span>
+            </span>
+            {showTestControls ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+
+          {showTestControls && (
+            <div className="space-y-3 pt-3 mt-2 border-t border-subtle">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="ocr-expected-amount" className="text-xs">
+                    Số tiền dự kiến (VND)
+                  </Label>
+                  <Input
+                    id="ocr-expected-amount"
+                    inputMode="numeric"
+                    placeholder="Ví dụ: 1230000"
+                    value={expectedAmtInput}
+                    onChange={(e) => setExpectedAmtInput(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="ocr-expected-merchant" className="text-xs">
+                    Tên cửa hàng dự kiến
+                  </Label>
+                  <Input
+                    id="ocr-expected-merchant"
+                    placeholder="Ví dụ: TechVN Gear Shop"
+                    value={expectedMerchantInput}
+                    onChange={(e) => setExpectedMerchantInput(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="qr-payload-test-input" className="text-xs">
+                  Chuỗi payload VietQR EMVCo kiểm thử
+                </Label>
+                <Input
+                  id="qr-payload-test-input"
+                  placeholder="00020101021238570010A00000072701270006970436011110123456780208QRIBFTTA530370454071230000..."
+                  value={qrPayloadInput}
+                  onChange={(e) => setQrPayloadInput(e.target.value)}
+                  className="font-mono text-xs h-8"
+                />
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={uploading}
+                  disabled={uploading || (!selectedFile && !qrPayloadInput.trim())}
+                  onClick={() => void handleAnalyze()}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Phân tích OCR &amp; VietQR</span>
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
+        {/* Error Alert */}
         {errorMsg ? (
           <div
             role="alert"
@@ -426,214 +696,174 @@ export function OcrQrUploadModal({
           </div>
         ) : null}
 
+        {/* Result View: URL vs Bank Transfer vs Invoice */}
         {result ? (
-          <div className="space-y-4">
-            {/* Prominent Mismatch Warning Banner */}
-            {liveMismatchWarnings.length > 0 ? (
-              <div
-                role="alert"
-                className="rounded-xl border-2 border-red-600/50 bg-red-500/10 p-3.5 space-y-1.5 text-xs text-status-danger"
-              >
-                <div className="flex items-center gap-2 font-bold">
-                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    Cảnh báo lệch số tiền / merchant hoặc lỗi mã VietQR
-                  </span>
+          <div className="space-y-4 rounded-xl border border-trust/30 bg-surface p-4 animate-fade-in">
+            {/* Case A: QR Link Web URL */}
+            {detectedUrl ? (
+              <div className="space-y-3 rounded-xl border border-trust/30 bg-trust/5 p-4 text-xs">
+                <div className="flex items-center gap-2 font-bold text-sm text-primary">
+                  <ExternalLink className="h-4 w-4 text-trust" />
+                  <span>Đã phát hiện liên kết trang web từ mã QR:</span>
                 </div>
-                <ul className="list-disc pl-5 space-y-1">
-                  {liveMismatchWarnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {/* Original Snippet + Per-field Confidence */}
-            <div className="rounded-xl border border-subtle bg-surface p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="warn">
-                    OCR Engine: {result.engine_mode || result.ocr?.engine_mode || "mock_ocr"}
-                  </Badge>
-                  <Badge variant="neutral">Media: {result.media_id}</Badge>
+                <div className="rounded-lg bg-surface border border-subtle p-3 font-mono text-trust break-all">
+                  {detectedUrl}
                 </div>
-                <span className="text-[11px] text-secondary">
-                  Hết hạn: {formatDateTimeVN(result.expires_at)}
-                </span>
-              </div>
-
-              {rawSnippet ? (
-                <div className="space-y-1">
-                  <div className="text-xs font-medium text-secondary">
-                    Đoạn văn bản gốc từ hóa đơn:
-                  </div>
-                  <pre className="whitespace-pre-wrap rounded-lg border border-subtle bg-elevated p-2.5 font-mono text-xs text-primary">
-                    {rawSnippet}
-                  </pre>
-                </div>
-              ) : null}
-
-              {/* Per-field Confidence Pills */}
-              {result.extracted_fields.length > 0 ? (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-secondary">
-                    Độ tin cậy từng trường trích xuất:
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {result.extracted_fields.map((f, idx) => {
-                      const pct = Math.round(f.confidence * 100);
-                      const low = f.confidence < 0.75;
-                      return (
-                        <Badge
-                          key={`${f.field_name}-${idx}`}
-                          variant={low ? "warn" : "pass"}
-                        >
-                          {f.field_name}: {pct}%{low ? " (Tin cậy thấp)" : ""}
-                        </Badge>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Editable Extracted Fields */}
-              <div className="grid gap-3 sm:grid-cols-2 pt-1">
-                <div className="space-y-1">
-                  <Label htmlFor="ocr-edit-merchant">Tên cửa hàng (merchant_name)</Label>
-                  <Input
-                    id="ocr-edit-merchant"
-                    value={merchantName}
-                    onChange={(e) => setMerchantName(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="ocr-edit-amount">Số tiền VND (amount_vnd)</Label>
-                  <Input
-                    id="ocr-edit-amount"
-                    inputMode="numeric"
-                    value={amountVndStr}
-                    onChange={(e) => setAmountVndStr(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="ocr-edit-order-ref">Mã đơn hàng (order_ref)</Label>
-                  <Input
-                    id="ocr-edit-order-ref"
-                    value={orderRef}
-                    onChange={(e) => setOrderRef(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="ocr-edit-date">Ngày hóa đơn (invoice_date)</Label>
-                  <Input
-                    id="ocr-edit-date"
-                    value={invoiceDate}
-                    onChange={(e) => setInvoiceDate(e.target.value)}
-                  />
+                <p className="text-secondary text-[11px]">
+                  Đây là liên kết web thông thường, không phải mã thanh toán ngân hàng. Bạn có thể mở liên kết hoặc đưa vào cuộc trò chuyện.
+                </p>
+                <div className="flex gap-2 justify-end pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => window.open(detectedUrl, "_blank")}
+                  >
+                    <span>Mở liên kết trong tab mới</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </Button>
                 </div>
               </div>
-            </div>
-
-            {/* VietQR EMVCo Details */}
-            {vietqr && vietqr.detected ? (
-              <div className="rounded-xl border border-subtle bg-elevated/40 p-3.5 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-semibold text-primary">
-                    <QrCode className="h-4 w-4 text-trust" aria-hidden="true" />
-                    <span>Chi tiết phân tích VietQR EMVCo</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="warn">
-                      {result.demo_label || vietqr.demo_label || "DEMO VietQR"}
-                    </Badge>
-                    <Badge variant={vietqr.crc_valid ? "pass" : "danger"}>
-                      CRC-16:{" "}
-                      {vietqr.crc_valid ? "Hợp lệ" : "Không hợp lệ"}
-                    </Badge>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <span className="text-secondary">Loại QR:</span>{" "}
-                    <span className="font-medium text-primary">
-                      {vietqr.qr_kind === "dynamic"
-                        ? "QR Động (Tag 01 = 12)"
-                        : vietqr.qr_kind === "static"
-                          ? "QR Tĩnh (Tag 01 = 11)"
-                          : "Không xác định"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-secondary">NAPAS AID:</span>{" "}
-                    <span className="font-mono text-primary">
-                      {vietqr.napas_aid || "—"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-secondary">Ngân hàng BIN / TK:</span>{" "}
-                    <span className="font-mono text-primary">
-                      {vietqr.bank_bin || "—"} ·{" "}
-                      {vietqr.masked_beneficiary_account || "—"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-secondary">Tiền tệ (Tag 53):</span>{" "}
-                    <span className="font-medium text-primary">
-                      {vietqr.currency_code || "—"}{" "}
-                      {vietqr.is_vnd_currency ? "(VND)" : ""}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-secondary">Số tiền QR (Tag 54):</span>{" "}
-                    <span className="font-semibold text-trust">
-                      {vietqr.amount_vnd != null
-                        ? formatVnd(vietqr.amount_vnd)
-                        : "Không có"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-secondary">CRC nhận / kỳ vọng:</span>{" "}
-                    <span className="font-mono text-primary">
-                      {vietqr.provided_crc || "—"} / {vietqr.expected_crc || "—"}
-                    </span>
-                  </div>
-                </div>
-
-                {vietqr.raw_tags && Object.keys(vietqr.raw_tags).length > 0 ? (
-                  <details className="rounded-lg border border-subtle bg-surface p-2">
-                    <summary className="cursor-pointer font-medium text-secondary hover:text-primary">
-                      Xem các tag EMVCo TLV đã giải mã ({Object.keys(vietqr.raw_tags).length} tag)
-                    </summary>
-                    <div className="mt-2 grid gap-1 font-mono text-[11px]">
-                      {Object.entries(vietqr.raw_tags).map(([tag, val]) => (
-                        <div key={tag} className="flex gap-2 border-b border-subtle/50 pb-0.5">
-                          <span className="font-semibold text-trust w-10">[{tag}]</span>
-                          <span className="break-all text-primary">{val}</span>
-                        </div>
-                      ))}
+            ) : (
+              /* Case B & C: VietQR / Invoice Details */
+              <div className="space-y-3.5">
+                {/* Mismatch Warning Banner */}
+                {liveMismatchWarnings.length > 0 ? (
+                  <div
+                    role="alert"
+                    className="rounded-xl border-2 border-red-600/50 bg-red-500/10 p-3 space-y-1 text-xs text-status-danger"
+                  >
+                    <div className="flex items-center gap-2 font-bold">
+                      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Cảnh báo lệch số tiền / merchant hoặc lỗi mã VietQR</span>
                     </div>
-                  </details>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {liveMismatchWarnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : null}
+
+                {/* Status Badges */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {vietqr?.detected ? (
+                    <Badge variant={vietqr.crc_valid ? "pass" : "danger"}>
+                      CRC-16: {vietqr.crc_valid ? "Hợp lệ" : "Lỗi"}
+                    </Badge>
+                  ) : null}
+                  {vietqr?.is_vietqr_napas ? (
+                    <Badge variant="pass">VietQR Napas Chuẩn</Badge>
+                  ) : null}
+                  <Badge variant="neutral">ID: {result.media_id}</Badge>
+                </div>
+
+                {/* Editable Fields (MoMo Bill style) */}
+                <div className="rounded-xl border border-subtle bg-elevated/40 p-3.5 space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="ocr-edit-merchant" className="text-xs font-semibold">
+                        Tên Cửa hàng / Người nhận:
+                      </Label>
+                      <Input
+                        id="ocr-edit-merchant"
+                        value={merchantName}
+                        onChange={(e) => setMerchantName(e.target.value)}
+                        placeholder="Tên cửa hàng hoặc người nhận"
+                        className="text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="ocr-edit-amount" className="text-xs font-semibold">
+                        Số tiền chuyển khoản (VND):
+                      </Label>
+                      <Input
+                        id="ocr-edit-amount"
+                        inputMode="numeric"
+                        value={amountVndStr}
+                        onChange={(e) => setAmountVndStr(e.target.value)}
+                        placeholder="Số tiền VND"
+                        className="text-xs font-bold text-trust"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="ocr-edit-order-ref" className="text-xs">
+                        Mã đơn hàng / Lời nhắn:
+                      </Label>
+                      <Input
+                        id="ocr-edit-order-ref"
+                        value={orderRef}
+                        onChange={(e) => setOrderRef(e.target.value)}
+                        placeholder="Mã đơn hàng hoặc lời nhắn..."
+                        className="text-xs"
+                      />
+                    </div>
+                    {invoiceDate ? (
+                      <div className="space-y-1">
+                        <Label htmlFor="ocr-edit-date" className="text-xs">
+                          Ngày hóa đơn:
+                        </Label>
+                        <Input
+                          id="ocr-edit-date"
+                          value={invoiceDate}
+                          onChange={(e) => setInvoiceDate(e.target.value)}
+                          className="text-xs"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
               </div>
-            ) : null}
+            )}
+
+            {/* Re-scan button */}
+            <div className="flex justify-start">
+              <button
+                type="button"
+                onClick={() => {
+                  setResult(null);
+                  void startCamera();
+                }}
+                className="flex items-center gap-1.5 text-xs text-secondary hover:text-primary transition-colors"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Quét lại hình ảnh / mã khác</span>
+              </button>
+            </div>
           </div>
         ) : null}
 
         {/* Footer Actions */}
         <div className="flex items-center justify-end gap-2 border-t border-subtle pt-3">
-          <Button variant="outline" size="md" onClick={onClose}>
-            Hủy
-          </Button>
           <Button
-            variant="primary"
+            variant="outline"
             size="md"
-            disabled={!result || uploading}
-            onClick={handleConfirmUse}
+            onClick={() => {
+              stopCamera();
+              onClose();
+            }}
           >
-            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            <span>Dùng dữ liệu đã rà soát vào chat</span>
+            Đóng
           </Button>
+          {result ? (
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => {
+                stopCamera();
+                handleConfirmUse();
+                onClose();
+              }}
+              className="gap-1.5"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>Dùng dữ liệu đã rà soát vào chat</span>
+            </Button>
+          ) : null}
         </div>
       </div>
     </Dialog>

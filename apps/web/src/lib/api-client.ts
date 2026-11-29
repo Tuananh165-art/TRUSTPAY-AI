@@ -759,6 +759,7 @@ export function subscribeRunEvents(
   const maxReconnects = options.maxReconnects ?? 3;
   const seenEventIds = new Set<string>();
   let lastCursor = options.initialCursor ?? 0;
+  let unsubscribed = false;
   let closed = false;
   let reconnectCount = 0;
   let activeController: AbortController | null = null;
@@ -772,7 +773,7 @@ export function subscribeRunEvents(
   const triggerSnapshotFallback = async () => {
     try {
       const state = await getChatRun(token, runId);
-      if (!closed) {
+      if (!unsubscribed) {
         options.onSnapshotFallback?.(state);
         if (
           state.status === "completed" ||
@@ -784,7 +785,7 @@ export function subscribeRunEvents(
         }
       }
     } catch (err) {
-      if (!closed) {
+      if (!unsubscribed) {
         onError?.(err instanceof Error ? err : new Error(String(err)));
       }
     }
@@ -928,6 +929,7 @@ export function subscribeRunEvents(
   void connect();
 
   return () => {
+    unsubscribed = true;
     closed = true;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);

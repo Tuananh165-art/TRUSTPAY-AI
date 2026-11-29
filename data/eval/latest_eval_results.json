@@ -2,7 +2,7 @@
   "provider_mode": "mock",
   "embedding_dim": 768,
   "langsmith_tracing": false,
-  "total_duration_ms": 996.77,
+  "total_duration_ms": 736.5,
   "routing": {
     "total": 70,
     "correct": 70,
@@ -51,7 +51,7 @@
         "accuracy": 1.0
       }
     },
-    "avg_latency_ms": 0.18,
+    "avg_latency_ms": 0.1,
     "dag_module_used": true,
     "sample_failures": []
   },
@@ -65,8 +65,8 @@
         "recall_at_5": 1.0,
         "mrr": 0.9615,
         "ndcg_at_5": 0.9716,
-        "avg_latency_ms": 1.65,
-        "p95_latency_ms": 2.09,
+        "avg_latency_ms": 0.86,
+        "p95_latency_ms": 0.98,
         "acl_violations": 0,
         "stale_v1_leaks": 0
       },
@@ -76,8 +76,8 @@
         "recall_at_5": 1.0,
         "mrr": 0.9615,
         "ndcg_at_5": 0.9716,
-        "avg_latency_ms": 2.89,
-        "p95_latency_ms": 3.8,
+        "avg_latency_ms": 2.03,
+        "p95_latency_ms": 2.26,
         "acl_violations": 0,
         "stale_v1_leaks": 0
       },
@@ -87,8 +87,8 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_5": 1.0,
-        "avg_latency_ms": 5.62,
-        "p95_latency_ms": 7.4,
+        "avg_latency_ms": 4.07,
+        "p95_latency_ms": 4.54,
         "acl_violations": 0,
         "stale_v1_leaks": 0
       }
@@ -100,7 +100,7 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_5": 1.0,
-        "avg_latency_ms": 5.82
+        "avg_latency_ms": 4.12
       },
       "512": {
         "chunk_size": 512,
@@ -108,7 +108,7 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_5": 1.0,
-        "avg_latency_ms": 5.08
+        "avg_latency_ms": 4.0
       },
       "768": {
         "chunk_size": 768,
@@ -116,7 +116,7 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_5": 1.0,
-        "avg_latency_ms": 4.83
+        "avg_latency_ms": 3.94
       }
     }
   },

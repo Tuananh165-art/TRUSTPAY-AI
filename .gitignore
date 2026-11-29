@@ -41,6 +41,7 @@ test-results/
 *.sqlite3
 data/uploads/
 tmp/
+.cache/
 
 # OS & Editor noise
 .DS_Store

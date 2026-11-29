@@ -291,6 +291,7 @@ class RunManager:
                 "agent_count": len(agent_results),
                 "citation_count": len(citations),
                 "proposal_count": len(proposals),
+                "final_answer_vi": record.final_answer_vi,
             },
         )
 

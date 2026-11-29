@@ -219,6 +219,12 @@ def _extract_intents_from_signals(
             "guardian",
             "payment",
             "doi soat",
+            "chuyen khoan",
+            "ck",
+            "chuyen tien",
+            "gui tien",
+            "banh tien",
+            "transfer",
         )
     ):
         _add("payment")
@@ -297,6 +303,28 @@ def _detect_missing_slots(
     folded = _fold_vi(normalized_text)
     words = [w for w in re.findall(r"[\w]+", folded) if w]
 
+    # Greetings (chào, xin chào, hello, hi...) should not be blocked by clarification interrupt
+    greetings = {
+        "chao",
+        "xin chao",
+        "chao ban",
+        "choa",
+        "choa ban",
+        "hello",
+        "hi",
+        "hey",
+        "halo",
+        "alo",
+        "chao shop",
+        "chao em",
+        "chao anh",
+        "chao chi",
+        "chao bot",
+        "chao tro ly",
+    }
+    if folded in greetings or any(folded.startswith(g + " ") for g in greetings):
+        return False, None, []
+
     if decision.requires_clarification and decision.clarification_question_vi:
         return True, decision.clarification_question_vi, ["intent"]
 
@@ -358,6 +386,12 @@ def _detect_missing_slots(
                 "de xuat",
                 "doi soat",
                 "trang thai",
+                "chuyen khoan",
+                "ck",
+                "chuyen tien",
+                "shop",
+                "tenant",
+                "techvn",
             )
         )
         if not has_ref and parsed_budget_vnd is None and len(words) <= 6:

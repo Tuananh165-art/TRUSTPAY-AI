@@ -364,7 +364,7 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     renderWithProviders(
       <>
         <StatusBanner />
-        <CitationList citations={citations} />
+        <CitationList citations={citations} defaultOpen />
       </>,
     );
 

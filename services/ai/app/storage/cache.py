@@ -226,8 +226,8 @@ class VersionedCache:
                 self._redis_url,
                 encoding="utf-8",
                 decode_responses=True,
-                socket_connect_timeout=0.5,
-                socket_timeout=0.5,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
             )
             return self._redis
         except Exception:

@@ -3,7 +3,8 @@
     TRUSTPAY AI (M1 + M2) Windows PowerShell Automation CLI.
 .DESCRIPTION
     Supports: setup, dev, seed, test, test-security, eval, demo, down
-    Enforces D:\ drive caches/venvs and safe mock defaults by default.
+    Enforces isolated workspace caches/venvs and safe mock defaults by default.
+    Works portably on any drive (A:, C:, D:, etc.) using repo-relative paths.
 .EXAMPLE
     .\scripts\trustpay.ps1 setup
     .\scripts\trustpay.ps1 seed
@@ -26,13 +27,60 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $AiDir = Join-Path $RepoRoot "services\ai"
 $WebDir = Join-Path $RepoRoot "apps\web"
-$RuntimeDir = "D:\antigravity\.cache\trustpay-runtime"
+
+# Derive cache and runtime directories dynamically so the project can run on any drive
+$DefaultCacheDir = if ($env:TRUSTPAY_CACHE_DIR) {
+    $env:TRUSTPAY_CACHE_DIR
+} else {
+    Join-Path $RepoRoot ".cache"
+}
+
+$RuntimeDir = Join-Path $DefaultCacheDir "trustpay-runtime"
 New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
 $PidFile = Join-Path $RuntimeDir "pids.json"
 
 function Set-SafeEnv {
-    if (-not $env:UV_CACHE_DIR) { $env:UV_CACHE_DIR = "D:\antigravity\.cache\uv" }
-    if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = "D:\antigravity\.cache\ms-playwright" }
+    $binDir = Join-Path $DefaultCacheDir "bin"
+    if (-not (Test-Path $binDir)) {
+        New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    }
+    if ($env:PATH -notlike "*$binDir*") {
+        $env:PATH = "$binDir;$env:PATH"
+    }
+
+    # Auto-enable pnpm via corepack if not in PATH
+    if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+        if (Get-Command corepack -ErrorAction SilentlyContinue) {
+            try {
+                corepack enable pnpm --install-directory $binDir 2>&1 | Out-Null
+            }
+            catch {
+                # Ignore if corepack fails
+            }
+        }
+    }
+
+    # Discover uv if installed in standard user locations
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        $uvCandidates = @(
+            "$env:USERPROFILE\.cargo\bin\uv.exe",
+            "$env:LOCALAPPDATA\Programs\uv\uv.exe",
+            "$env:APPDATA\uv\uv.exe",
+            "$env:USERPROFILE\.local\bin\uv.exe"
+        )
+        foreach ($c in $uvCandidates) {
+            if (Test-Path $c) {
+                $dir = Split-Path -Parent $c
+                $env:PATH = "$dir;$env:PATH"
+                break
+            }
+        }
+    }
+
+    if (-not $env:UV_CACHE_DIR) { $env:UV_CACHE_DIR = Join-Path $DefaultCacheDir "uv" }
+    if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $DefaultCacheDir "ms-playwright" }
+    New-Item -ItemType Directory -Force -Path $env:UV_CACHE_DIR | Out-Null
+    New-Item -ItemType Directory -Force -Path $env:PLAYWRIGHT_BROWSERS_PATH | Out-Null
     if (-not $env:APP_ENV) { $env:APP_ENV = "development" }
     if (-not $env:PAYMENT_MODE) { $env:PAYMENT_MODE = "mock" }
     if (-not $env:ENABLE_LIVE_PAYMENTS) { $env:ENABLE_LIVE_PAYMENTS = "false" }
@@ -43,6 +91,12 @@ function Set-SafeEnv {
     if (-not $env:A2A_SALES_URL) { $env:A2A_SALES_URL = "http://127.0.0.1:8002" }
     if (-not $env:A2A_TRUSTED_PEERS) { $env:A2A_TRUSTED_PEERS = "http://127.0.0.1:8002" }
     if (-not $env:AI_SERVICE_URL) { $env:AI_SERVICE_URL = "http://127.0.0.1:8001" }
+}
+
+function Assert-Tooling {
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        throw "Required tool 'uv' was not found on PATH. Please install uv with:`n  powershell -ExecutionPolicy ByPass -c `"irm https://astral.sh/uv/install.ps1 | iex`""
+    }
 }
 
 function Ensure-EnvFile {
@@ -128,6 +182,7 @@ function Stop-TrackedProcesses {
 
 function Start-LocalStack {
     Set-SafeEnv
+    Assert-Tooling
     Ensure-EnvFile
     Stop-TrackedProcesses
 
@@ -139,7 +194,7 @@ function Start-LocalStack {
 
     Write-Host "==> Starting Sales A2A Server (:8002)..." -ForegroundColor Cyan
     $salesProc = Start-Process -FilePath $uvExe `
-        -ArgumentList @("run", "--project", $AiDir, "python", "-m", "app.sales_a2a_server") `
+        -ArgumentList "run --project `"$AiDir`" python -m app.sales_a2a_server" `
         -WorkingDirectory $AiDir `
         -RedirectStandardOutput (Join-Path $logDir "sales_a2a.out.log") `
         -RedirectStandardError (Join-Path $logDir "sales_a2a.err.log") `
@@ -147,11 +202,17 @@ function Start-LocalStack {
 
     Write-Host "==> Starting AI Orchestrator FastAPI (:8001)..." -ForegroundColor Cyan
     $aiProc = Start-Process -FilePath $uvExe `
-        -ArgumentList @("run", "--project", $AiDir, "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001") `
+        -ArgumentList "run --project `"$AiDir`" uvicorn app.main:app --host 127.0.0.1 --port 8001" `
         -WorkingDirectory $AiDir `
         -RedirectStandardOutput (Join-Path $logDir "ai.out.log") `
         -RedirectStandardError (Join-Path $logDir "ai.err.log") `
         -PassThru -WindowStyle Hidden
+
+    if (-not (Test-Path (Join-Path $WebDir "node_modules\next"))) {
+        Invoke-Checked -Label "Installing workspace Node dependencies via pnpm" -WorkDir $RepoRoot -Action {
+            pnpm install
+        }
+    }
 
     if (-not (Test-Path (Join-Path $WebDir ".next\BUILD_ID"))) {
         Invoke-Checked -Label "Building Next.js production bundle" -WorkDir $WebDir -Action {
@@ -161,7 +222,7 @@ function Start-LocalStack {
 
     Write-Host "==> Starting Next.js Web Shell (:3000)..." -ForegroundColor Cyan
     $webProc = Start-Process -FilePath $nodeExe `
-        -ArgumentList @($nextBin, "start", "--port", "3000", "--hostname", "127.0.0.1") `
+        -ArgumentList "`"$nextBin`" start --port 3000 --hostname 127.0.0.1" `
         -WorkingDirectory $WebDir `
         -RedirectStandardOutput (Join-Path $logDir "web.out.log") `
         -RedirectStandardError (Join-Path $logDir "web.err.log") `
@@ -195,6 +256,7 @@ function Start-LocalStack {
 
 function Invoke-Seed {
     Set-SafeEnv
+    Assert-Tooling
     Invoke-Checked -Label "Verifying seeded MemoryRepository & worked_example.json" -WorkDir $RepoRoot -Action {
         uv run --project $AiDir python scripts/seed/seed_data.py --mode memory --verify-only
     }
@@ -205,6 +267,7 @@ function Invoke-Seed {
 
 function Invoke-TestSecurity {
     Set-SafeEnv
+    Assert-Tooling
     $securityTests = @(
         "tests/test_contracts_fixtures.py",
         "tests/test_rag_ingestion_acl.py",
@@ -244,6 +307,7 @@ Set-SafeEnv
 
 switch ($Command) {
     "setup" {
+        Assert-Tooling
         Ensure-EnvFile
         Invoke-Checked -Label "Syncing Python venv (services/ai/.venv) via uv" -WorkDir $RepoRoot -Action {
             uv sync --project $AiDir
@@ -252,7 +316,7 @@ switch ($Command) {
             pnpm install
         }
         if (-not $SkipBrowserInstall) {
-            Invoke-Checked -Label "Installing Playwright Chromium to D:\antigravity\.cache\ms-playwright" -WorkDir $WebDir -Action {
+            Invoke-Checked -Label "Installing Playwright Chromium to $($env:PLAYWRIGHT_BROWSERS_PATH)" -WorkDir $WebDir -Action {
                 pnpm exec playwright install chromium
             }
         }
@@ -265,6 +329,7 @@ switch ($Command) {
         Start-LocalStack
     }
     "test" {
+        Assert-Tooling
         Invoke-Checked -Label "Running backend pytest suite" -WorkDir $AiDir -Action {
             uv run --project $AiDir pytest -v
         }
@@ -283,6 +348,7 @@ switch ($Command) {
         Invoke-TestSecurity
     }
     "eval" {
+        Assert-Tooling
         Invoke-Checked -Label "Running offline evaluation suite (routing, RAG, Voice/OCR/QR, security)" -WorkDir $RepoRoot -Action {
             uv run --project $AiDir python scripts/eval/run_eval.py
         }

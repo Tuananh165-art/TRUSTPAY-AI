@@ -3,7 +3,7 @@
 - **Provider Mode:** `mock`
 - **Embedding Dim:** `768`
 - **LangSmith Tracing:** `False`
-- **Total Eval Duration:** `996.77 ms`
+- **Total Eval Duration:** `736.5 ms`
 - **Real Modules Wired:** `rag=True`, `router_dag=True`, `media=True`
 
 > [!NOTE]
@@ -14,7 +14,7 @@
 - **Overall Accuracy:** `70/70` (**100.00%**)
 - **Dev Split:** `40/40` (**100.00%**)
 - **Held-Out Split:** `30/30` (**100.00%**)
-- **Avg Routing Latency:** `0.18 ms`
+- **Avg Routing Latency:** `0.1 ms`
 
 | Domain / Suite | Correct | Total | Accuracy |
 |---|---:|---:|---:|
@@ -31,17 +31,17 @@
 
 | Retrieval Mode | Recall@5 | MRR | nDCG@5 | Avg Latency (ms) | p95 Latency (ms) | ACL Violations | Stale v1 Leaks |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `dense` | 1.0000 | 0.9615 | 0.9716 | 1.65 | 2.09 | 0 | 0 |
-| `hybrid` | 1.0000 | 0.9615 | 0.9716 | 2.89 | 3.80 | 0 | 0 |
-| `hybrid_rerank` | 1.0000 | 1.0000 | 1.0000 | 5.62 | 7.40 | 0 | 0 |
+| `dense` | 1.0000 | 0.9615 | 0.9716 | 0.86 | 0.98 | 0 | 0 |
+| `hybrid` | 1.0000 | 0.9615 | 0.9716 | 2.03 | 2.26 | 0 | 0 |
+| `hybrid_rerank` | 1.0000 | 1.0000 | 1.0000 | 4.07 | 4.54 | 0 | 0 |
 
 ### Chunk-Size Ablation (`hybrid_rerank`)
 
 | Chunk Size (tokens) | Total Chunks | Recall@5 | MRR | nDCG@5 | Avg Latency (ms) |
 |---:|---:|---:|---:|---:|---:|
-| `256` | 16 | 1.0000 | 1.0000 | 1.0000 | 5.82 |
-| `512` | 12 | 1.0000 | 1.0000 | 1.0000 | 5.08 |
-| `768` | 11 | 1.0000 | 1.0000 | 1.0000 | 4.83 |
+| `256` | 16 | 1.0000 | 1.0000 | 1.0000 | 4.12 |
+| `512` | 12 | 1.0000 | 1.0000 | 1.0000 | 4.00 |
+| `768` | 11 | 1.0000 | 1.0000 | 1.0000 | 3.94 |
 
 ## 3. Voice STT / Invoice OCR / VietQR (`voice_ocr_10.jsonl`)
 

@@ -5,9 +5,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Mic,
+  MicOff,
+  Radio,
+  RotateCcw,
   ShieldAlert,
   Square,
   Upload,
+  Volume2,
 } from "lucide-react";
 import {
   ApiClientError,
@@ -21,7 +25,55 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label, Textarea } from "@/components/ui/input";
 
-const MAX_AUDIO_SECONDS = 60;
+// Web Speech API TypeScript Interfaces
+interface SpeechRecognitionEventLike extends Event {
+  resultIndex: number;
+  results: {
+    length: number;
+    item(index: number): {
+      isFinal: boolean;
+      length: number;
+      item(subIndex: number): { transcript: string; confidence: number };
+      [subIndex: number]: { transcript: string; confidence: number };
+    };
+    [index: number]: {
+      isFinal: boolean;
+      length: number;
+      item(subIndex: number): { transcript: string; confidence: number };
+      [subIndex: number]: { transcript: string; confidence: number };
+    };
+  };
+}
+
+interface SpeechRecognitionInstanceLike extends EventTarget {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+  onstart: ((this: SpeechRecognitionInstanceLike, ev: Event) => void) | null;
+  onresult:
+    | ((this: SpeechRecognitionInstanceLike, ev: SpeechRecognitionEventLike) => void)
+    | null;
+  onerror:
+    | ((this: SpeechRecognitionInstanceLike, ev: { error: string; message?: string }) => void)
+    | null;
+  onend: ((this: SpeechRecognitionInstanceLike, ev: Event) => void) | null;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export interface VoiceRecorderModalProps {
@@ -36,62 +88,163 @@ export function VoiceRecorderModal({
   onUseTranscript,
 }: VoiceRecorderModalProps) {
   const { token } = useAuth();
-  const [recording, setRecording] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [uploading, setUploading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [result, setResult] = useState<MediaExtractionResult | null>(null);
+
+  // Mode: "realtime" (Web Speech API) vs "upload" (File Upload Fallback)
+  const [activeTab, setActiveTab] = useState<"realtime" | "upload">("realtime");
+
+  // Realtime Web Speech API States
+  const [isListening, setIsListening] = useState(false);
+  const [interimText, setInterimText] = useState("");
+  const [speechSupported, setSpeechSupported] = useState(true);
+
+  // Common Transcript & Result States
   const [editedTranscript, setEditedTranscript] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [result, setResult] = useState<MediaExtractionResult | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isStoppingRef = useRef(false);
 
-  const stopTracksAndTimer = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+  // Check Web Speech API support
+  useEffect(() => {
+    const ctor = getSpeechRecognitionCtor();
+    setSpeechSupported(Boolean(ctor));
+    if (!ctor) {
+      setActiveTab("upload");
     }
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop();
-      }
-      mediaStreamRef.current = null;
-    }
-  };
+  }, []);
 
+  // Cleanup when modal closes
   useEffect(() => {
     if (!open) {
-      if (
-        mediaRecorderRef.current &&
-        mediaRecorderRef.current.state !== "inactive"
-      ) {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-      stopTracksAndTimer();
-      setRecording(false);
-      setElapsedSeconds(0);
-      setUploading(false);
+      stopListeningCleanly();
+      setIsListening(false);
+      setInterimText("");
       setErrorMsg(null);
+      setUploading(false);
       setResult(null);
       setEditedTranscript("");
       setSelectedFileName(null);
     }
-    return () => {
-      stopTracksAndTimer();
-    };
   }, [open]);
 
+  const stopListeningCleanly = () => {
+    isStoppingRef.current = true;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+    setInterimText("");
+  };
+
+  const handleStartRealtimeSpeech = () => {
+    const SpeechCtor = getSpeechRecognitionCtor();
+    if (!SpeechCtor) {
+      setErrorMsg(
+        "Trình duyệt của bạn không hỗ trợ Web Speech API trực tiếp. Vui lòng sử dụng Chrome, Edge hoặc Safari, hoặc chuyển sang tab Tải tệp âm thanh bên cạnh.",
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    isStoppingRef.current = false;
+
+    try {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+
+      const recognition = new SpeechCtor();
+      recognition.lang = "vi-VN"; // Tiếng Việt
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setErrorMsg(null);
+      };
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalChunk = "";
+        let currentInterim = "";
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          const item = event.results[i];
+          const transcriptStr = item[0]?.transcript || "";
+          if (item.isFinal) {
+            finalChunk += transcriptStr + " ";
+          } else {
+            currentInterim += transcriptStr;
+          }
+        }
+
+        if (finalChunk) {
+          setEditedTranscript((prev) => {
+            const trimmed = prev.trim();
+            return trimmed ? `${trimmed} ${finalChunk.trim()}` : finalChunk.trim();
+          });
+        }
+        setInterimText(currentInterim);
+      };
+
+      recognition.onerror = (event: { error: string; message?: string }) => {
+        if (event.error === "no-speech") {
+          // Normal when user pauses, ignore
+          return;
+        }
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          setErrorMsg(
+            "Trình duyệt chưa được cấp quyền micro. Vui lòng cho phép quyền truy cập micro trên thanh địa chỉ URL.",
+          );
+        } else if (event.error === "network") {
+          setErrorMsg(
+            "Lỗi kết nối mạng của bộ nhận dạng giọng nói. Vui lòng kiểm tra kết nối internet.",
+          );
+        } else {
+          setErrorMsg(`Lỗi nhận dạng giọng nói: ${event.error}`);
+        }
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        // If not manually stopped and continuous is desired, check state
+        if (!isStoppingRef.current) {
+          setIsListening(false);
+          setInterimText("");
+        }
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+      setIsListening(true);
+    } catch (err: unknown) {
+      setIsListening(false);
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`Không thể kích hoạt micro: ${msg}`);
+    }
+  };
+
+  const handleStopRealtimeSpeech = () => {
+    stopListeningCleanly();
+  };
+
+  // Submit recorded/uploaded audio file to backend STT service (Fallback)
   const submitAudioBlob = async (blob: Blob, filename: string) => {
     if (!token) {
-      setErrorMsg("Vui lòng đăng nhập phiên demo trước khi tải lên giọng nói.");
+      setErrorMsg("Vui lòng đăng nhập phiên demo trước khi tải lên âm thanh.");
       return;
     }
     if (blob.size <= 0) {
@@ -122,95 +275,6 @@ export function VoiceRecorderModal({
     }
   };
 
-  const handleStartRecording = async () => {
-    if (
-      typeof window === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setErrorMsg(
-        "Trình duyệt không hỗ trợ ghi âm trực tiếp (MediaRecorder). Bạn có thể tải tệp .wav / .webm / .mp3 / .m4a ở bên dưới.",
-      );
-      return;
-    }
-
-    setErrorMsg(null);
-    setResult(null);
-    setEditedTranscript("");
-    setElapsedSeconds(0);
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-
-      const preferredTypes = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/mp4",
-      ];
-      const mimeType =
-        preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "";
-
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-
-      chunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data);
-        }
-      };
-      recorder.onstop = () => {
-        stopTracksAndTimer();
-        setRecording(false);
-        const outMime = recorder.mimeType || "audio/webm";
-        const ext = outMime.includes("mp4") ? "m4a" : "webm";
-        const recordedBlob = new Blob(chunksRef.current, { type: outMime });
-        if (recordedBlob.size > 0) {
-          void submitAudioBlob(recordedBlob, `voice-recording.${ext}`);
-        }
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start(250);
-      setRecording(true);
-
-      timerRef.current = setInterval(() => {
-        setElapsedSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= MAX_AUDIO_SECONDS) {
-            if (
-              mediaRecorderRef.current &&
-              mediaRecorderRef.current.state !== "inactive"
-            ) {
-              mediaRecorderRef.current.stop();
-            }
-          }
-          return next;
-        });
-      }, 1000);
-    } catch {
-      stopTracksAndTimer();
-      setRecording(false);
-      setErrorMsg(
-        "Không thể truy cập micro (chưa cấp quyền hoặc không có thiết bị). Vui lòng tải lên tệp âm thanh thay thế.",
-      );
-    }
-  };
-
-  const handleStopRecording = () => {
-    if (
-      mediaRecorderRef.current &&
-      mediaRecorderRef.current.state !== "inactive"
-    ) {
-      mediaRecorderRef.current.stop();
-    } else {
-      stopTracksAndTimer();
-      setRecording(false);
-    }
-  };
-
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -220,8 +284,19 @@ export function VoiceRecorderModal({
 
   const handleConfirmUse = () => {
     const cleaned = editedTranscript.trim();
-    if (!cleaned || !result) return;
-    onUseTranscript(cleaned, result.media_id);
+    if (!cleaned) return;
+    stopListeningCleanly();
+    // If we have a backend media_id from uploaded file, pass it; otherwise pass empty for Web Speech
+    onUseTranscript(cleaned, result?.media_id || "");
+    onClose();
+  };
+
+  const handleResetTranscript = () => {
+    setEditedTranscript("");
+    setInterimText("");
+    setErrorMsg(null);
+    setResult(null);
+    setSelectedFileName(null);
   };
 
   const trustMeta = TRUST_CLASS_LABELS.UNTRUSTED_USER_MEDIA;
@@ -229,9 +304,12 @@ export function VoiceRecorderModal({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
-      title="Nhập lệnh bằng giọng nói (STT tiếng Việt)"
-      description={`Ghi âm micro hoặc tải tệp .wav, .webm, .mp3, .m4a (tối đa ${MAX_AUDIO_SECONDS} giây / 10 MB). Lưu trữ tạm 24 giờ.`}
+      onClose={() => {
+        stopListeningCleanly();
+        onClose();
+      }}
+      title="Nhận dạng giọng nói tiếng Việt (Realtime STT)"
+      description="Nói trực tiếp tại trình duyệt bằng Web Speech API hoặc tải tệp âm thanh ghi sẵn."
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4">
@@ -247,50 +325,118 @@ export function VoiceRecorderModal({
             </p>
             <p className="text-secondary">
               Nội dung nhận dạng giọng nói được gắn nhãn{" "}
-              <strong>{trustMeta.label}</strong>. Bạn phải kiểm tra và chỉnh sửa
-              văn bản trước khi đưa vào chat — hệ thống KHÔNG bao giờ tự thực
-              hiện thanh toán từ giọng nói.
+              <strong>{trustMeta.label}</strong>. Bạn có thể kiểm tra và chỉnh sửa
+              văn bản trực tiếp trước khi đưa vào chat — hệ thống KHÔNG bao giờ tự thực
+              hiện giao dịch tài chính từ giọng nói.
             </p>
           </div>
         </div>
 
-        {/* Recording & Upload Controls */}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-xl border border-subtle bg-elevated/60 p-3 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-primary">Ghi âm trực tiếp</span>
-              <span className="font-mono text-secondary" aria-live="polite">
-                {String(elapsedSeconds).padStart(2, "0")}s / {MAX_AUDIO_SECONDS}s
-              </span>
-            </div>
-            {!recording ? (
-              <Button
-                variant="primary"
-                size="md"
-                className="w-full"
-                onClick={() => void handleStartRecording()}
-                disabled={uploading}
-              >
-                <Mic className="h-4 w-4" aria-hidden="true" />
-                <span>Bắt đầu ghi âm</span>
-              </Button>
-            ) : (
-              <Button
-                variant="danger"
-                size="md"
-                className="w-full"
-                onClick={handleStopRecording}
-              >
-                <Square className="h-4 w-4" aria-hidden="true" />
-                <span>Dừng & Nhận dạng</span>
-              </Button>
-            )}
-          </div>
+        {/* Tab selection */}
+        <div className="flex rounded-lg border border-subtle bg-surface p-1">
+          <button
+            type="button"
+            onClick={() => {
+              stopListeningCleanly();
+              setActiveTab("realtime");
+            }}
+            className={[
+              "flex-1 flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors",
+              activeTab === "realtime"
+                ? "bg-trust text-trust-fg shadow-sm"
+                : "text-secondary hover:text-primary",
+            ].join(" ")}
+          >
+            <Radio className="h-3.5 w-3.5" />
+            <span>Nói Realtime (Web Speech API)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              stopListeningCleanly();
+              setActiveTab("upload");
+            }}
+            className={[
+              "flex-1 flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors",
+              activeTab === "upload"
+                ? "bg-trust text-trust-fg shadow-sm"
+                : "text-secondary hover:text-primary",
+            ].join(" ")}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>Tải tệp âm thanh (.wav/.mp3)</span>
+          </button>
+        </div>
 
-          <div className="rounded-xl border border-subtle bg-elevated/60 p-3 space-y-2.5">
+        {/* Realtime Web Speech Tab */}
+        {activeTab === "realtime" ? (
+          <div className="rounded-xl border border-subtle bg-elevated/60 p-4 space-y-4">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-primary">Tải tệp âm thanh</span>
-              <span className="text-secondary">.wav, .webm, .mp3, .m4a</span>
+              <div className="flex items-center gap-1.5 font-medium text-primary">
+                <Volume2 className="h-4 w-4 text-trust" />
+                <span>Nhận dạng tiếng Việt (vi-VN)</span>
+              </div>
+              <Badge variant={speechSupported ? "pass" : "warn"}>
+                {speechSupported ? "Web Speech API Hỗ Trợ" : "Không Hỗ Trợ"}
+              </Badge>
+            </div>
+
+            {/* Mic Action Control */}
+            <div className="flex flex-col items-center justify-center py-2 space-y-3">
+              {!isListening ? (
+                <button
+                  type="button"
+                  onClick={handleStartRealtimeSpeech}
+                  disabled={!speechSupported}
+                  className="group relative flex h-16 w-16 items-center justify-center rounded-full bg-trust text-trust-fg shadow-lg hover:scale-105 active:scale-95 transition-all duration-200 focus:outline-none focus:ring-4 focus:ring-trust/30 disabled:opacity-50"
+                  aria-label="Bắt đầu nhận diện giọng nói"
+                >
+                  <Mic className="h-7 w-7 transition-transform group-hover:scale-110" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStopRealtimeSpeech}
+                  className="relative flex h-16 w-16 items-center justify-center rounded-full bg-status-danger text-white shadow-lg animate-pulse hover:scale-105 active:scale-95 transition-all duration-200 focus:outline-none focus:ring-4 focus:ring-red-500/30"
+                  aria-label="Dừng nhận diện giọng nói"
+                >
+                  <Square className="h-6 w-6" />
+                </button>
+              )}
+
+              <div className="text-center">
+                <p className="text-sm font-medium text-primary">
+                  {isListening ? (
+                    <span className="flex items-center justify-center gap-1.5 text-status-danger font-semibold">
+                      <span className="inline-block h-2 w-2 rounded-full bg-status-danger animate-ping" />
+                      Đang lắng nghe trực tiếp... Hãy nói câu lệnh của bạn!
+                    </span>
+                  ) : (
+                    <span>Bấm vào micro để bắt đầu nói</span>
+                  )}
+                </p>
+                <p className="text-xs text-secondary mt-0.5">
+                  Ví dụ: &quot;Tìm bàn phím cơ Keychron dưới 1 triệu rưỡi và kiểm tra ngân sách&quot;
+                </p>
+              </div>
+            </div>
+
+            {/* Live Interim Streaming Bubble */}
+            {isListening && interimText ? (
+              <div className="rounded-lg border border-trust/30 bg-trust/5 p-3 text-sm text-trust italic animate-fade-in">
+                <span className="font-semibold not-italic text-xs text-secondary block mb-1">
+                  Đang nhận diện theo thời gian thực:
+                </span>
+                &quot;{interimText}&quot;...
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          /* File Upload Fallback Tab */
+          <div className="rounded-xl border border-subtle bg-elevated/60 p-4 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-primary">Tải tệp âm thanh có sẵn</span>
+              <span className="text-secondary">.wav, .webm, .mp3, .m4a (tối đa 10 MB)</span>
             </div>
             <input
               ref={fileInputRef}
@@ -305,23 +451,23 @@ export function VoiceRecorderModal({
               size="md"
               className="w-full"
               loading={uploading}
-              disabled={recording || uploading}
+              disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>
-                {uploading ? "Đang chuyển văn bản..." : "Chọn tệp âm thanh"}
+                {uploading ? "Đang xử lý âm thanh trên server..." : "Chọn tệp từ máy tính"}
               </span>
             </Button>
+            {selectedFileName ? (
+              <p className="text-xs text-secondary">
+                Tệp đã chọn: <span className="font-mono text-primary">{selectedFileName}</span>
+              </p>
+            ) : null}
           </div>
-        </div>
+        )}
 
-        {selectedFileName ? (
-          <div className="text-xs text-secondary">
-            Tệp đã xử lý: <span className="font-mono text-primary">{selectedFileName}</span>
-          </div>
-        ) : null}
-
+        {/* Error Alert */}
         {errorMsg ? (
           <div
             role="alert"
@@ -332,67 +478,77 @@ export function VoiceRecorderModal({
           </div>
         ) : null}
 
-        {/* STT Result + Editable Transcript */}
-        {result ? (
-          <div className="space-y-3 rounded-xl border border-subtle bg-surface p-3.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="warn">
-                Engine: {result.engine_mode || "mock_stt"}
-              </Badge>
-              {typeof result.confidence === "number" ? (
-                <Badge
-                  variant={result.confidence >= 0.75 ? "pass" : "warn"}
-                >
-                  Độ tin cậy: {Math.round(result.confidence * 100)}%
-                </Badge>
-              ) : null}
-              {typeof result.duration_seconds === "number" ? (
-                <Badge variant="neutral">
-                  Thời lượng: {result.duration_seconds.toFixed(1)}s
-                </Badge>
-              ) : null}
-              <Badge variant="neutral">ID: {result.media_id}</Badge>
-            </div>
-
-            {result.mismatch_flags && result.mismatch_flags.length > 0 ? (
-              <div className="rounded-lg border border-amber-600/30 bg-amber-500/10 p-2.5 text-xs text-status-warn">
-                {result.mismatch_flags.map((flag, idx) => (
-                  <p key={idx}>{flag}</p>
-                ))}
-              </div>
+        {/* Live Editable Transcript Area */}
+        <div className="space-y-2 rounded-xl border border-subtle bg-surface p-3.5">
+          <div className="flex items-center justify-between">
+            <Label htmlFor="stt-transcript-editor" className="font-medium text-xs text-primary">
+              Văn bản nhận dạng (có thể sửa trực tiếp):
+            </Label>
+            {editedTranscript ? (
+              <button
+                type="button"
+                onClick={handleResetTranscript}
+                className="flex items-center gap-1 text-[11px] text-secondary hover:text-status-danger transition-colors"
+                title="Xóa văn bản để nói lại"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Xóa làm lại</span>
+              </button>
             ) : null}
-
-            <div className="space-y-1.5">
-              <Label htmlFor="stt-transcript-editor">
-                Nội dung tiếng Việt (có thể chỉnh sửa trước khi gửi):
-              </Label>
-              <Textarea
-                id="stt-transcript-editor"
-                rows={4}
-                value={editedTranscript}
-                onChange={(e) => setEditedTranscript(e.target.value)}
-                placeholder="Kiểm tra và chỉnh sửa nội dung văn bản đã nhận dạng..."
-              />
-              <p className="text-[11px] text-secondary">
-                Hết hạn tự động: {formatDateTimeVN(result.expires_at)}
-              </p>
-            </div>
           </div>
-        ) : null}
+
+          <Textarea
+            id="stt-transcript-editor"
+            rows={4}
+            value={editedTranscript}
+            onChange={(e) => setEditedTranscript(e.target.value)}
+            placeholder={
+              isListening
+                ? "Văn bản sẽ xuất hiện tại đây theo thời gian thực khi bạn nói..."
+                : "Bấm micro phía trên và nói, hoặc gõ/sửa văn bản trực tiếp tại đây..."
+            }
+            className="text-sm font-sans"
+          />
+
+          {/* Badges & Meta */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Badge variant="neutral">
+              Engine: {activeTab === "realtime" ? "Web Speech API (Trình duyệt)" : result?.engine_mode || "Server STT"}
+            </Badge>
+            <Badge variant="neutral">Ngôn ngữ: Tiếng Việt (vi-VN)</Badge>
+            {result?.confidence ? (
+              <Badge variant={result.confidence >= 0.75 ? "pass" : "warn"}>
+                Độ tin cậy: {Math.round(result.confidence * 100)}%
+              </Badge>
+            ) : null}
+            {editedTranscript ? (
+              <span className="text-[11px] text-secondary ml-auto">
+                {editedTranscript.trim().split(/\s+/).filter(Boolean).length} từ · {editedTranscript.length} ký tự
+              </span>
+            ) : null}
+          </div>
+        </div>
 
         {/* Footer Actions */}
         <div className="flex items-center justify-end gap-2 border-t border-subtle pt-3">
-          <Button variant="outline" size="md" onClick={onClose}>
+          <Button
+            variant="outline"
+            size="md"
+            onClick={() => {
+              stopListeningCleanly();
+              onClose();
+            }}
+          >
             Hủy
           </Button>
           <Button
             variant="primary"
             size="md"
-            disabled={!result || !editedTranscript.trim() || uploading}
+            disabled={!editedTranscript.trim() || uploading}
             onClick={handleConfirmUse}
           >
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            <span>Gửi vào chat</span>
+            <span>Gửi vào khung chat</span>
           </Button>
         </div>
       </div>
