@@ -257,7 +257,7 @@ async def upload_image_media(
     ocr_service: InvoiceOCRService = getattr(
         request.app.state, "ocr_service", None
     ) or InvoiceOCRService(settings)
-    ocr_res = ocr_service.extract_invoice(
+    ocr_res = await ocr_service.extract_invoice_async(
         raw_bytes,
         mime_type=validated.mime_type,
         filename=file.filename,
@@ -361,8 +361,11 @@ async def upload_image_media(
     return {
         "media_id": media_id,
         "media_type": "image",
+        "image_category": ocr_res.image_category,
+        "ai_description": ocr_res.ai_description,
+        "ai_assessment": ocr_res.ai_assessment,
         "trust_class": "UNTRUSTED_USER_MEDIA",
-        "transcript": None,
+        "transcript": ocr_res.ai_description or None,
         "mime_type": validated.mime_type,
         "byte_size": validated.byte_size,
         "width": validated.width,
@@ -375,7 +378,7 @@ async def upload_image_media(
         "vietqr": qr_res.model_dump(mode="json") if qr_res else None,
         "demo_label": qr_res.demo_label if qr_res else None,
         "expires_at": expires_at.isoformat(),
-        "requires_user_review": True,
+        "requires_user_review": ocr_res.requires_user_review,
     }
 
 
