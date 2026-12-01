@@ -248,6 +248,9 @@ export interface MediaExtractedField {
 export interface MediaExtractionResult {
   media_id: string;
   media_type: "audio" | "image";
+  image_category?: "invoice" | "general_image" | null;
+  ai_description?: string | null;
+  ai_assessment?: string | null;
   trust_class: "UNTRUSTED_USER_MEDIA";
   transcript?: string | null;
   raw_transcript?: string | null;

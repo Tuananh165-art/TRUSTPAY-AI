@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Sparkles,
   Upload,
+  Utensils,
   Video,
   VideoOff,
 } from "lucide-react";
@@ -66,12 +67,27 @@ interface VietQRData {
   engine_mode?: string;
 }
 
+export interface InvoiceItemData {
+  name: string;
+  quantity: number;
+  unit_price_vnd?: number | null;
+  line_total_vnd?: number | null;
+}
+
 interface OCRData {
   engine_mode?: string;
+  image_category?: "invoice" | "general_image" | null;
+  ai_description?: string | null;
+  ai_assessment?: string | null;
   merchant_name?: string | null;
+  merchant_address?: string | null;
+  merchant_phone?: string | null;
   amount_vnd?: number | null;
   order_ref?: string | null;
   invoice_date?: string | null;
+  table_number?: string | null;
+  guest_count?: number | null;
+  items?: InvoiceItemData[];
   raw_snippet?: string;
   mismatch_warnings?: string[];
 }
@@ -125,6 +141,12 @@ export function OcrQrUploadModal({
   const [amountVndStr, setAmountVndStr] = useState("");
   const [orderRef, setOrderRef] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
+  const [tableNumber, setTableNumber] = useState("");
+  const [guestCount, setGuestCount] = useState<number | null>(null);
+  const [items, setItems] = useState<InvoiceItemData[]>([]);
+  const [imageCategory, setImageCategory] = useState<"invoice" | "general_image" | null>(null);
+  const [aiDescription, setAiDescription] = useState<string>("");
+  const [aiAssessment, setAiAssessment] = useState<string>("");
   const [detectedUrl, setDetectedUrl] = useState<string | null>(null);
 
   // Camera Scanner states
@@ -279,6 +301,12 @@ export function OcrQrUploadModal({
       setAmountVndStr("");
       setOrderRef("");
       setInvoiceDate("");
+      setTableNumber("");
+      setGuestCount(null);
+      setItems([]);
+      setImageCategory(null);
+      setAiDescription("");
+      setAiAssessment("");
       setDetectedUrl(null);
       setShowTestControls(false);
     }
@@ -370,6 +398,9 @@ export function OcrQrUploadModal({
         res.vietqr?.amount_vnd ?? res.ocr?.amount_vnd ?? parsedExpectedAmt ?? null;
       const nextOrderRef = res.vietqr?.order_ref || res.ocr?.order_ref || "";
       const nextDate = res.ocr?.invoice_date || "";
+      const nextTable = res.ocr?.table_number || "";
+      const nextGuests = typeof res.ocr?.guest_count === "number" ? res.ocr.guest_count : null;
+      const nextItems = Array.isArray(res.ocr?.items) ? (res.ocr.items as InvoiceItemData[]) : [];
 
       setMerchantName(String(nextMerchant || ""));
       setAmountVndStr(
@@ -379,6 +410,21 @@ export function OcrQrUploadModal({
       );
       setOrderRef(String(nextOrderRef || ""));
       setInvoiceDate(String(nextDate || ""));
+      setTableNumber(String(nextTable || ""));
+      setGuestCount(nextGuests);
+      setItems(nextItems);
+
+      const isGen =
+        res.image_category === "general_image" ||
+        res.ocr?.image_category === "general_image" ||
+        (!res.vietqr?.detected && nextAmount === null && nextItems.length === 0 && !nextMerchant);
+      setImageCategory(isGen ? "general_image" : "invoice");
+      setAiDescription(
+        String(res.ai_description || res.ocr?.ai_description || (isGen ? res.raw_snippet || "" : "")),
+      );
+      setAiAssessment(
+        String(res.ai_assessment || res.ocr?.ai_assessment || ""),
+      );
 
       // Check if URL
       if (res.raw_snippet && (res.raw_snippet.startsWith("http://") || res.raw_snippet.startsWith("https://"))) {
@@ -450,12 +496,35 @@ export function OcrQrUploadModal({
       return;
     }
 
-    // Case 2: Bank VietQR or Invoice
+    // Case 2: General Image (Not a receipt/QR)
+    if (imageCategory === "general_image") {
+      const desc =
+        aiDescription ||
+        result.ai_description ||
+        result.ocr?.ai_description ||
+        result.raw_snippet ||
+        "Ảnh chụp thông thường";
+      const assess = aiAssessment || result.ai_assessment || result.ocr?.ai_assessment || "";
+      const textSummary = `Ảnh đính kèm: ${desc}${assess ? ` (Đánh giá AI: ${assess})` : ""}`;
+      onUseExtracted(textSummary, {
+        image_type: "general_image",
+        media_id: result.media_id,
+        ai_description: desc,
+        ai_assessment: assess || null,
+        raw_snippet: result.raw_snippet || null,
+      });
+      return;
+    }
+
+    // Case 3: Bank VietQR or Invoice
     const cleanAmt = amountVndStr.replace(/[^\d]/g, "");
     const amtInt = cleanAmt ? Number.parseInt(cleanAmt, 10) : null;
     const summaryParts = [
       merchantName ? `Cửa hàng: ${merchantName}` : null,
+      tableNumber ? `Bàn: ${tableNumber}` : null,
+      guestCount ? `Số khách: ${guestCount}` : null,
       amtInt !== null && Number.isFinite(amtInt) ? `Số tiền: ${formatVnd(amtInt)}` : null,
+      items.length > 0 ? `${items.length} món ăn` : null,
       orderRef ? `Mã đơn: ${orderRef}` : null,
       invoiceDate ? `Ngày: ${invoiceDate}` : null,
     ].filter(Boolean);
@@ -472,6 +541,9 @@ export function OcrQrUploadModal({
       amount_vnd: amtInt,
       order_ref: orderRef.trim() || null,
       invoice_date: invoiceDate.trim() || null,
+      table_number: tableNumber.trim() || null,
+      guest_count: guestCount,
+      items: items.length > 0 ? items : null,
       vietqr: result.vietqr || null,
       mismatch_warnings: liveMismatchWarnings,
     });
@@ -724,8 +796,53 @@ export function OcrQrUploadModal({
                   </Button>
                 </div>
               </div>
+            ) : imageCategory === "general_image" ? (
+              /* Case B: General Image Evaluated by AI */
+              <div className="space-y-3.5 rounded-xl border border-trust/30 bg-trust/5 p-4 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-bold text-sm text-primary">
+                    <Sparkles className="h-4 w-4 text-trust" />
+                    <span>Hình ảnh thông thường (AI đã nhận diện & đánh giá)</span>
+                  </div>
+                  <Badge variant="pass" className="text-[10px]">Ảnh chung</Badge>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold text-secondary">Nội dung bức ảnh:</Label>
+                    <div className="rounded-xl bg-surface border border-subtle p-3 text-xs text-primary leading-relaxed shadow-sm">
+                      {aiDescription || result.raw_snippet || "Ảnh chụp thông thường, không chứa hóa đơn hoặc mã QR thanh toán."}
+                    </div>
+                  </div>
+
+                  {aiAssessment && (
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold text-secondary">Đánh giá &amp; Gợi ý của AI:</Label>
+                      <div className="rounded-xl bg-surface border border-subtle p-3 text-xs text-secondary leading-relaxed shadow-sm">
+                        {aiAssessment}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-secondary text-[11px]">
+                  Hệ thống không phát hiện mã thanh toán ngân hàng hay hóa đơn trên ảnh. Bạn có thể đưa bức ảnh này vào cuộc trò chuyện để trao đổi cùng trợ lý AI.
+                </p>
+
+                <div className="flex gap-2 justify-end pt-2 border-t border-subtle">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={handleConfirmUse}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Đưa ảnh và đánh giá vào trò chuyện</span>
+                  </Button>
+                </div>
+              </div>
             ) : (
-              /* Case B & C: VietQR / Invoice Details */
+              /* Case C: VietQR / Invoice Details */
               <div className="space-y-3.5">
                 {/* Mismatch Warning Banner */}
                 {liveMismatchWarnings.length > 0 ? (
@@ -816,6 +933,50 @@ export function OcrQrUploadModal({
                       </div>
                     ) : null}
                   </div>
+
+                  {/* Line Items Table if extracted from bill */}
+                  {items.length > 0 && (
+                    <div className="rounded-xl border border-subtle bg-surface p-3 space-y-2 mt-2">
+                      <div className="flex items-center justify-between text-xs font-semibold text-primary">
+                        <div className="flex items-center gap-1.5">
+                          <Utensils className="h-3.5 w-3.5 text-trust" />
+                          <span>Chi tiết món ăn / hàng hóa ({items.length} món):</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {tableNumber && (
+                            <Badge variant="neutral" className="text-[10px] py-0 px-1.5">
+                              Bàn: {tableNumber}
+                            </Badge>
+                          )}
+                          {guestCount && (
+                            <Badge variant="neutral" className="text-[10px] py-0 px-1.5">
+                              {guestCount} khách
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="max-h-52 overflow-y-auto rounded-lg border border-subtle divide-y divide-subtle text-[11px]">
+                        <div className="grid grid-cols-12 gap-1 bg-elevated/80 px-2.5 py-1.5 font-medium text-secondary sticky top-0">
+                          <span className="col-span-6">Tên món</span>
+                          <span className="col-span-2 text-center">SL</span>
+                          <span className="col-span-4 text-right">Thành tiền</span>
+                        </div>
+                        {items.map((it, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-1 px-2.5 py-1.5 items-center hover:bg-elevated/40">
+                            <span className="col-span-6 font-medium text-primary truncate" title={it.name}>
+                              {it.name}
+                            </span>
+                            <span className="col-span-2 text-center text-secondary">
+                              {it.quantity}
+                            </span>
+                            <span className="col-span-4 text-right font-semibold text-trust">
+                              {it.line_total_vnd != null ? formatVnd(it.line_total_vnd) : "-"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
