@@ -41,7 +41,7 @@ export function SalesPanel() {
     onError: (err) => {
       setLoadedOrder(null);
       if (err instanceof ApiClientError) {
-        setStatusError(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setStatusError(`${err.message} (Mã: ${err.code})`);
       } else {
         setStatusError("Không thể truy vấn đơn hàng.");
       }
@@ -62,7 +62,7 @@ export function SalesPanel() {
     },
     onError: (err) => {
       if (err instanceof ApiClientError) {
-        setStatusError(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setStatusError(`${err.message} (Mã: ${err.code})`);
       } else {
         setStatusError("Không thể xác nhận đơn hàng.");
       }
@@ -73,23 +73,20 @@ export function SalesPanel() {
 
   if (user.tenant_id !== "tenant-a" || user.role !== "merchant") {
     return (
-      <Card>
-        <CardHeader>
+      <Card className="overflow-hidden">
+        <CardHeader className="bg-elevated/35">
           <CardTitle className="flex items-center gap-2">
             <ShieldOff className="h-4 w-4 text-status-warn" aria-hidden="true" />
-            Bảng điều khiển Shop (Chỉ dành cho Chủ shop Tenant A)
+            <span>Quản lý Shop TechVN</span>
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-2 text-xs text-secondary">
+        <CardContent className="space-y-2 text-xs text-secondary leading-relaxed">
           <p>
-            Tài khoản hiện tại (<strong>{user.user_id}</strong> · tenant{" "}
-            <strong>{user.tenant_id}</strong> · vai trò{" "}
-            <strong>{user.role}</strong>) không có quyền thao tác quản lý đơn
-            của Shop TechVN (Tenant A).
+            Khu vực này dành riêng cho tài khoản <strong>Chủ shop TechVN</strong> để theo dõi tồn kho và xác nhận đơn nháp.
           </p>
           <p>
-            Chuyển sang tài khoản <strong>Shop TechVN · Chủ shop (Tenant A)</strong>{" "}
-            để quản lý tồn kho và xác nhận đơn nháp một lần.
+            Nếu bạn muốn thử thao tác phía người bán, hãy chọn tài khoản{" "}
+            <strong className="text-primary">Shop TechVN · Chủ shop (Tenant A)</strong> ở thanh bên.
           </p>
         </CardContent>
       </Card>
@@ -99,15 +96,15 @@ export function SalesPanel() {
   const products = catalogQuery.data?.items || [];
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
+    <Card className="overflow-hidden">
+      <CardHeader className="flex-row items-center justify-between bg-elevated/35">
         <CardTitle className="flex items-center gap-2">
           <Store className="h-4 w-4 text-trust" aria-hidden="true" />
-          Shop TechVN · Quản lý bán hàng
+          <span>Shop TechVN · Quản lý bán hàng</span>
         </CardTitle>
-        <Badge variant="pass">Chủ shop Tenant A</Badge>
+        <Badge variant="pass">Chủ shop</Badge>
       </CardHeader>
-      <CardContent className="space-y-4 text-xs">
+      <CardContent className="space-y-4 text-xs tabular-nums">
         <div className="space-y-2">
           <div className="font-semibold text-secondary">
             Tồn kho hiện có ({products.length})
@@ -116,12 +113,12 @@ export function SalesPanel() {
             {products.map((p) => (
               <div
                 key={p.sku}
-                className="flex items-center justify-between rounded-lg border border-subtle bg-elevated/50 px-3 py-2"
+                className="flex items-center justify-between rounded-xl border border-subtle bg-elevated/45 px-3 py-2"
               >
                 <div>
                   <div className="font-medium text-primary">{p.name}</div>
-                  <div className="text-[11px] font-mono text-secondary">
-                    {p.sku} · Tồn: {p.stock_available}
+                  <div className="text-[11px] text-secondary">
+                    <span className="font-mono">{p.sku}</span> · Tồn: {p.stock_available}
                   </div>
                 </div>
                 <div className="text-right">
@@ -139,12 +136,12 @@ export function SalesPanel() {
 
         <div className="space-y-2 border-t border-subtle pt-3">
           <Label htmlFor="merchant-order-lookup">
-            Kiểm tra & Xác nhận đơn nháp một lần
+            Kiểm tra &amp; Xác nhận đơn nháp
           </Label>
           <div className="flex gap-2">
             <Input
               id="merchant-order-lookup"
-              placeholder="Nhập mã đơn (vd: ord-...)"
+              placeholder="Nhập mã đơn hàng..."
               value={orderLookupId}
               onChange={(e) => setOrderLookupId(e.target.value)}
             />
@@ -170,10 +167,10 @@ export function SalesPanel() {
         ) : null}
 
         {loadedOrder ? (
-          <div className="rounded-lg border border-subtle bg-elevated/60 p-3 space-y-2">
+          <div className="rounded-xl border border-subtle bg-elevated/60 p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-mono font-semibold text-primary">
-                {loadedOrder.order_id} (v{loadedOrder.version})
+                {loadedOrder.order_id}
               </span>
               <Badge
                 variant={loadedOrder.status === "CONFIRMED" || loadedOrder.status === "PAID" ? "pass" : "warn"}
@@ -188,7 +185,7 @@ export function SalesPanel() {
               </span>
             </div>
             {loadedOrder.customer_reply_preview_vi ? (
-              <div className="rounded-md border border-subtle bg-surface p-2 space-y-1">
+              <div className="rounded-lg border border-subtle bg-surface p-2.5 space-y-1">
                 <div className="flex items-center gap-1 font-medium text-secondary">
                   <MessageSquareQuote className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Xem trước tin nhắn khách hàng (Chưa tự động gửi)</span>

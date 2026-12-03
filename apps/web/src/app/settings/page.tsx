@@ -224,11 +224,10 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-bold text-primary">
-            Cài đặt, Quyền riêng tư & Trạng thái Hệ thống
+            Cài đặt &amp; Quyền riêng tư
           </h1>
           <p className="text-xs text-secondary">
-            Quản lý bộ nhớ dài hạn theo đồng thuận (opt-in), vòng đời media 24h và
-            trạng thái các provider từ /api/v1/readyz.
+            Quản lý thông tin tài khoản, bộ nhớ sở thích cá nhân và kiểm soát dữ liệu ảnh/âm thanh tải lên.
           </p>
         </div>
         <Button
@@ -263,46 +262,48 @@ export default function SettingsPage() {
         ) : null}
       </div>
 
-      {/* Current Persona & Tenant Info */}
+      {/* Current Persona & Account Summary */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <UserCheck className="h-4 w-4 text-trust" aria-hidden="true" />
-            <span>Thông tin Phiên & Tenant hiện tại</span>
+            <span>Tài khoản đang sử dụng</span>
           </CardTitle>
         </CardHeader>
         <CardContent className="text-xs">
           {isAuthenticated && user ? (
-            <div className="grid gap-3 sm:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                <div className="text-secondary">Người dùng (user_id)</div>
-                <div className="font-mono font-semibold text-primary">
-                  {user.user_id}
+                <div className="text-secondary">Tên hiển thị</div>
+                <div className="font-semibold text-primary">
+                  {user.label}
                 </div>
               </div>
               <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                <div className="text-secondary">Tenant (tenant_id)</div>
+                <div className="text-secondary">Phân quyền</div>
+                <div className="font-semibold text-primary">
+                  {user.role === "personal"
+                    ? "Người dùng cá nhân"
+                    : user.role === "merchant"
+                      ? "Chủ cửa hàng"
+                      : "Kiểm duyệt viên"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
+                <div className="text-secondary">Không gian dữ liệu</div>
                 <div className="font-mono font-semibold text-primary">
                   {user.tenant_id}
                 </div>
               </div>
-              <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                <div className="text-secondary">Vai trò (role)</div>
-                <div className="font-semibold text-primary">{user.role}</div>
-              </div>
-              <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                <div className="text-secondary">Nguồn xác thực</div>
-                <div className="font-mono text-primary">{user.auth_source}</div>
-              </div>
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2 text-secondary">
-              <span>Bạn chưa đăng nhập phiên demo.</span>
+              <span>Bạn chưa đăng nhập phiên làm việc.</span>
               <Link
                 href="/login"
                 className="rounded-lg bg-trust px-3 py-1.5 font-medium text-trust-fg"
               >
-                Đăng nhập Demo
+                Đăng nhập
               </Link>
             </div>
           )}
@@ -316,11 +317,10 @@ export default function SettingsPage() {
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Brain className="h-4 w-4 text-trust" aria-hidden="true" />
-                <span>Bộ nhớ sở thích người dùng (user_memories · Opt-in)</span>
+                <span>Bộ nhớ sở thích cá nhân</span>
               </CardTitle>
               <CardDescription>
-                Chỉ lưu khi bạn chủ động đánh dấu đồng thuận. Xóa bộ nhớ sẽ vô hiệu
-                hóa cache ngay lập tức (T28).
+                Chỉ lưu khi bạn chủ động đánh dấu đồng thuận. Xóa bộ nhớ sẽ hủy đồng bộ cache ngay lập tức.
               </CardDescription>
             </div>
             {memories.length > 0 ? (
@@ -458,11 +458,10 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Database className="h-4 w-4 text-trust" aria-hidden="true" />
-            <span>Vòng đời Media 24 giờ (Audio / Ảnh Hóa đơn / QR)</span>
+            <span>Quyền riêng tư Ảnh &amp; Âm thanh (Tự xóa sau 24 giờ)</span>
           </CardTitle>
           <CardDescription>
-            Media người dùng tải lên tự động hết hạn sau 24 giờ (MEDIA_RETENTION_HOURS=24)
-            và trả về HTTP 410 khi truy cập sau khi xóa/hết hạn (T28).
+            Ảnh hóa đơn, mã QR và tệp ghi âm tải lên được tự động xóa khỏi kho lưu trữ sau 24 giờ để bảo vệ dữ liệu cá nhân.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
@@ -507,33 +506,25 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      {/* /api/v1/readyz Provider Availability Table */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Server className="h-4 w-4 text-trust" aria-hidden="true" />
-                <span>Bảng sẵn sàng Provider & Hạ tầng (/api/v1/readyz)</span>
-              </CardTitle>
-              <CardDescription>
-                Phân biệt mock, đã cấu hình nhưng chưa xác minh, và kết nối đã xác minh;
-                chỉ hiển thị cờ hiện diện, không lộ API key hay secret.
-              </CardDescription>
-            </div>
-            {readiness ? (
-              <Badge variant={readiness.degraded ? "warn" : "pass"}>
-                {readiness.status.toUpperCase()}
-              </Badge>
-            ) : null}
-          </div>
-        </CardHeader>
-        <CardContent className="text-xs">
+      {/* Technical Diagnostics (Collapsed by default for clean UX) */}
+      <details className="rounded-2xl border border-subtle bg-surface p-4 shadow-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold text-primary">
+          <span className="flex items-center gap-2">
+            <Server className="h-4 w-4 text-trust" aria-hidden="true" />
+            <span>Chẩn đoán hệ thống &amp; Kết nối kỹ thuật</span>
+          </span>
+          {readiness ? (
+            <Badge variant={readiness.degraded ? "warn" : "pass"}>
+              {readiness.status === "ready" ? "Sẵn sàng" : "Giới hạn một phần"}
+            </Badge>
+          ) : null}
+        </summary>
+        <div className="mt-4 text-xs">
           {readyzLoading ? (
             <div className="h-24 animate-pulse rounded-lg bg-elevated" />
           ) : !readiness ? (
             <div className="rounded-lg border border-red-600/30 bg-red-500/10 p-3 text-status-danger">
-              Không thể truy vấn /api/v1/readyz từ dịch vụ backend.
+              Không thể truy vấn trạng thái kết nối từ dịch vụ backend.
             </div>
           ) : (
             <div className="space-y-3">
@@ -549,13 +540,13 @@ export default function SettingsPage() {
                   </strong>
                 </div>
                 <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                  <span className="text-secondary">Storage Backend đang dùng:</span>{" "}
+                  <span className="text-secondary">Storage Backend:</span>{" "}
                   <strong className="text-primary">
                     {readiness.storage_backend}
                   </strong>
                   {readiness.storage_backend_configured ? (
                     <span className="ml-2 text-secondary">
-                      (cấu hình: {readiness.storage_backend_configured})
+                      ({readiness.storage_backend_configured})
                     </span>
                   ) : null}
                 </div>
@@ -590,11 +581,11 @@ export default function SettingsPage() {
                       ? Object.entries(readiness.presence).map(([key, present]) => (
                           <tr key={`presence-${key}`}>
                             <td className="px-3 py-2 font-mono text-secondary">
-                              env.{key}
+                              {key}
                             </td>
                             <td className="px-3 py-2">
                               <Badge variant={present ? "pass" : "neutral"}>
-                                {present ? "Đã cấu hình (Configured)" : "Chưa đặt (Mock)"}
+                                {present ? "Đã cấu hình" : "Mô phỏng"}
                               </Badge>
                             </td>
                           </tr>
@@ -605,8 +596,8 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </details>
     </div>
   );
 }

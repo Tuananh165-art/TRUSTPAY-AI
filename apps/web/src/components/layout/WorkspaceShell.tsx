@@ -63,6 +63,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, token, isAuthenticated, isLoading, loginWithDemoToken, logout } = useAuth();
   const [dark, setDark] = useState(false);
+  const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
     const isDark = document.documentElement.classList.contains("dark");
@@ -85,7 +86,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   };
 
   const showDemoControls =
-    process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE === "demo" &&
+    process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE !== "production" &&
     user?.auth_source === "demo_session";
 
   const handleLogout = () => {
@@ -113,15 +114,31 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           className="hidden md:flex md:w-64 md:flex-col border-r border-subtle bg-surface"
         >
           <div className="flex items-center gap-2.5 border-b border-subtle px-4 py-4">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-trust text-trust-fg">
-              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-primary">
-                TRUSTPAY AI
+            {!logoError ? (
+              <img
+                src="/logo-team.png"
+                alt="Logo đội TD26-TEFAMP"
+                className="h-9 w-9 shrink-0 rounded-xl object-cover ring-1 ring-trust/25 bg-elevated"
+                onError={() => setLogoError(true)}
+              />
+            ) : (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-trust text-trust-fg">
+                <ShieldCheck className="h-5 w-5" aria-hidden="true" />
               </div>
-              <div className="text-[11px] text-secondary">
-                Agentic Fintech Workspace
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-bold tracking-tight text-primary">
+                  TRUSTPAY AI
+                </span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <span className="rounded-full bg-trust/10 px-1.5 py-0.5 text-[10px] font-semibold text-trust">
+                  TD26-TEFAMP
+                </span>
+                <span className="text-[11px] text-secondary truncate">
+                  Trợ lý Tài chính
+                </span>
               </div>
             </div>
           </div>
@@ -136,10 +153,10 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   className={[
-                    "flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                    "flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                     active
-                      ? "bg-trust/10 text-trust border border-trust/25"
+                      ? "bg-trust/10 text-trust border border-trust/25 shadow-xs"
                       : "text-secondary hover:bg-elevated hover:text-primary border border-transparent",
                   ].join(" ")}
                 >
@@ -152,29 +169,31 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
           <div className="border-t border-subtle p-3 space-y-3">
             {isAuthenticated && user ? (
-              <div className="rounded-lg border border-subtle bg-elevated p-2.5 space-y-2">
+              <div className="rounded-xl border border-subtle bg-elevated/70 p-2.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
                     <UserCheck className="h-3.5 w-3.5 text-trust" aria-hidden="true" />
-                    {user.auth_source === "demo_session" ? "Phiên demo" : "Phiên đã xác minh"}
+                    {user.auth_source === "demo_session" ? "Tài khoản Demo" : "Đã xác minh"}
                   </span>
                   <Badge variant="neutral">{user.tenant_id}</Badge>
                 </div>
-                {showDemoControls ? <label className="block">
-                  <span className="sr-only">Chuyển đổi tài khoản demo</span>
-                  <select
-                    aria-label="Chuyển đổi tài khoản demo"
-                    value={token || ""}
-                    onChange={(e) => handlePersonaChange(e.target.value)}
-                    className="w-full rounded-md border border-subtle bg-surface px-2 py-1.5 text-xs text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                  >
-                    {DEMO_PERSONAS.map((persona) => (
-                      <option key={persona.token} value={persona.token}>
-                        {persona.label}
-                      </option>
-                    ))}
-                  </select>
-                </label> : null}
+                {showDemoControls ? (
+                  <label className="block">
+                    <span className="sr-only">Chuyển đổi tài khoản demo</span>
+                    <select
+                      aria-label="Chuyển đổi tài khoản demo"
+                      value={token || ""}
+                      onChange={(e) => handlePersonaChange(e.target.value)}
+                      className="w-full rounded-lg border border-subtle bg-surface px-2 py-1.5 text-xs text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    >
+                      {DEMO_PERSONAS.map((persona) => (
+                        <option key={persona.token} value={persona.token}>
+                          {persona.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <Button
                     variant="ghost"
@@ -204,7 +223,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 href="/login"
                 className="flex w-full items-center justify-center rounded-lg bg-trust px-3 py-2 text-sm font-medium text-trust-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                {process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE === "demo" ? "Đăng nhập Demo" : "Đăng nhập"}
+                {process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE !== "production" ? "Đăng nhập Demo" : "Đăng nhập"}
               </Link>
             )}
           </div>
@@ -215,9 +234,18 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           {/* Mobile Header */}
           <header className="flex md:hidden items-center justify-between gap-2 border-b border-subtle bg-surface px-3 py-2.5">
             <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-trust text-trust-fg">
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              </div>
+              {!logoError ? (
+                <img
+                  src="/logo-team.png"
+                  alt="Logo đội TD26-TEFAMP"
+                  className="h-8 w-8 rounded-lg object-cover ring-1 ring-trust/25"
+                  onError={() => setLogoError(true)}
+                />
+              ) : (
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-trust text-trust-fg">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                </div>
+              )}
               <span className="text-sm font-bold text-primary">TRUSTPAY AI</span>
             </div>
             <div className="flex items-center gap-1.5">

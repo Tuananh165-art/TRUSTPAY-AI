@@ -8,6 +8,7 @@ import unicodedata
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
+from urllib.parse import quote_plus, urlparse
 
 from pydantic import BaseModel, Field
 
@@ -104,6 +105,131 @@ def _sanitize_snippet(raw: str) -> str:
     return cleaned[:MAX_SNIPPET_CHARS]
 
 
+_MIN_WEB_PRICE_VND = 1_000
+_MAX_WEB_PRICE_VND = 500_000_000
+
+_PRICE_MILLION_COMPOUND_RE = re.compile(
+    r"(?<!\d)(\d+)\s*(?:triệu|trieu|tr|củ|cu)\s*(\d+)(?!\d)",
+    re.IGNORECASE,
+)
+_PRICE_MILLION_RE = re.compile(
+    r"(?<!\d)(\d+(?:[.,]\d+)*)\s*(?:triệu|trieu|tr|củ|cu)(?![a-zA-ZÀ-ỹ])",
+    re.IGNORECASE,
+)
+_PRICE_VND_RE = re.compile(
+    r"(?<!\d)(\d+(?:[.,]\d+)*)\s*(?:vnđ|vnd|đồng|dong|đ|₫)(?![a-zA-ZÀ-ỹ])",
+    re.IGNORECASE,
+)
+_PRICE_K_COMPOUND_RE = re.compile(
+    r"(?<!\d)(\d+)\s*(?:nghìn|nghin|ngàn|ngan|k)\s*(\d+)(?!\d)",
+    re.IGNORECASE,
+)
+_PRICE_K_RE = re.compile(
+    r"(?<!\d)(\d+(?:[.,]\d+)*)\s*(nghìn|nghin|ngàn|ngan|k)(?![a-zA-ZÀ-ỹ])",
+    re.IGNORECASE,
+)
+
+
+def build_google_shopping_url(query: str) -> str:
+    """Build a Google Shopping search URL for a product query."""
+    return f"https://www.google.com/search?tbm=shop&q={quote_plus((query or '').strip())}"
+
+
+def _parse_numeric_token(raw: str, *, allow_decimal: bool) -> float | int | None:
+    if not raw:
+        return None
+    if "." not in raw and "," not in raw:
+        return int(raw) if raw.isdigit() else None
+    if raw.count(".") > 1 or raw.count(",") > 1 or ("." in raw and "," in raw):
+        digits = raw.replace(".", "").replace(",", "")
+        return int(digits) if digits.isdigit() else None
+    sep = "," if "," in raw else "."
+    left, right = raw.split(sep, 1)
+    if not (left.isdigit() and right.isdigit()):
+        return None
+    if len(right) == 3 and left != "0":
+        if allow_decimal and int(left) < 10:
+            return float(f"{left}.{right}")
+        return int(left + right)
+    if allow_decimal:
+        return float(f"{left}.{right}")
+    return None
+
+
+def _valid_web_price(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if _MIN_WEB_PRICE_VND <= value <= _MAX_WEB_PRICE_VND:
+        return value
+    return None
+
+
+def extract_vnd_price_hint(text: str) -> int | None:
+    """Safely parse Vietnamese VND price hints (e.g. '1.290.000đ', '1,45 triệu', '950k')."""
+    if not text:
+        return None
+
+    # 1. Explicit VND currency units ("1.290.000đ", "890.000 VND", "2.500.000 đ")
+    for match in _PRICE_VND_RE.finditer(text):
+        parsed = _parse_numeric_token(match.group(1), allow_decimal=False)
+        if isinstance(parsed, int):
+            valid = _valid_web_price(parsed)
+            if valid is not None:
+                return valid
+
+    # 2. Compound million expressions ("1tr5", "1 triệu 45")
+    for match in _PRICE_MILLION_COMPOUND_RE.finditer(text):
+        major, minor_str = int(match.group(1)), match.group(2)
+        total = major * 1_000_000 + (int(minor_str) * 1_000_000) // (10 ** len(minor_str))
+        valid = _valid_web_price(total)
+        if valid is not None:
+            return valid
+
+    # 3. Million expressions ("1,45 triệu", "1.5tr")
+    for match in _PRICE_MILLION_RE.finditer(text):
+        parsed = _parse_numeric_token(match.group(1), allow_decimal=True)
+        if parsed is not None:
+            valid = _valid_web_price(round(parsed * 1_000_000))
+            if valid is not None:
+                return valid
+
+    # 4. Compound thousand expressions ("950k5")
+    for match in _PRICE_K_COMPOUND_RE.finditer(text):
+        major, minor_str = int(match.group(1)), match.group(2)
+        total = major * 1_000 + (int(minor_str) * 1_000) // (10 ** len(minor_str))
+        valid = _valid_web_price(total)
+        if valid is not None:
+            return valid
+
+    # 5. Thousand expressions ("950k", "890 nghìn"), ignoring resolution/DPI tokens like 4K/16K DPI
+    for match in _PRICE_K_RE.finditer(text):
+        raw_num, unit = match.group(1), match.group(2).lower()
+        trailing = text[match.end() : match.end() + 10].lower()
+        if unit == "k" and "dpi" in trailing:
+            continue
+        parsed = _parse_numeric_token(raw_num, allow_decimal=True)
+        if parsed is None:
+            continue
+        total = round(parsed * 1_000)
+        if unit == "k" and total < 10_000:
+            continue
+        valid = _valid_web_price(total)
+        if valid is not None:
+            return valid
+
+    return None
+
+
+class WebProductResult(BaseModel):
+    title: str
+    url: str
+    domain: str
+    snippet: str
+    price_hint_vnd: int | None = None
+    source: Literal["tavily_web"] = "tavily_web"
+    trust_class: Literal["UNTRUSTED_WEB"] = "UNTRUSTED_WEB"
+
+
 class TavilySearchItem(BaseModel):
     title: str
     url: str
@@ -189,23 +315,26 @@ class TavilyPublicSearchTool:
             ]
         return items[:MAX_TAVILY_RESULTS]
 
-    async def _call_live_tavily(self, query: str) -> list[TavilySearchItem]:
+    async def _call_live_tavily(
+        self, query: str, *, max_results: int = MAX_TAVILY_RESULTS
+    ) -> list[TavilySearchItem]:
         from tavily import TavilyClient  # type: ignore
 
         client = self._client or TavilyClient(api_key=self.api_key)
+        bounded_max = max(1, min(int(max_results), 5))
 
         def _do_search() -> dict[str, Any]:
             return client.search(
                 query=query,
                 search_depth="basic",
-                max_results=MAX_TAVILY_RESULTS,
+                max_results=bounded_max,
                 include_answer=False,
                 include_raw_content=False,
             )
 
         raw = await asyncio.wait_for(asyncio.to_thread(_do_search), timeout=self.timeout_s)
         results: list[TavilySearchItem] = []
-        for entry in (raw.get("results") or [])[:MAX_TAVILY_RESULTS]:
+        for entry in (raw.get("results") or [])[:bounded_max]:
             url = str(entry.get("url") or "https://web.invalid").strip()
             title = _sanitize_snippet(str(entry.get("title") or url))[:200]
             content = _sanitize_snippet(str(entry.get("content") or ""))
@@ -220,13 +349,17 @@ class TavilyPublicSearchTool:
                     trust_class=TrustClass.UNTRUSTED_WEB,
                 )
             )
-        return results[:MAX_TAVILY_RESULTS]
+        return results[:bounded_max]
 
     def _to_evidence_refs(
-        self, items: list[TavilySearchItem], retrieved_at: str
+        self,
+        items: list[TavilySearchItem],
+        retrieved_at: str,
+        *,
+        max_results: int = MAX_TAVILY_RESULTS,
     ) -> list[EvidenceRef]:
         refs: list[EvidenceRef] = []
-        for idx, item in enumerate(items[:MAX_TAVILY_RESULTS]):
+        for idx, item in enumerate(items[:max_results]):
             refs.append(
                 EvidenceRef(
                     id=f"web:{idx}:{abs(hash(item.url)) % 1000000:06d}",
@@ -252,6 +385,7 @@ class TavilyPublicSearchTool:
         locale: str = "vi-VN",
         calls_used_in_run: int = 0,
         raise_on_block: bool = False,
+        max_results: int = MAX_TAVILY_RESULTS,
     ) -> TavilySearchResponse:
         """Execute bounded public web search with firewall, 180s cache, and UNTRUSTED_WEB tagging."""
         allowed, reason = check_tavily_query_safety(query)
@@ -276,6 +410,10 @@ class TavilyPublicSearchTool:
                 calls_used=calls_used_in_run,
             )
 
+        bounded_max = max(1, min(int(max_results), 5))
+        cache_key = (
+            query if bounded_max == MAX_TAVILY_RESULTS else f"{query}::max={bounded_max}"
+        )
         now_iso = datetime.now(timezone.utc).isoformat()
         provider_mode: Literal["mock", "real"] = "real" if self.api_key or self._client else "mock"
         if self.cache is not None:
@@ -284,15 +422,15 @@ class TavilyPublicSearchTool:
                 tenant_id=tenant_id,
                 scope="public_web",
                 locale=locale,
-                payload_or_hash=query,
+                payload_or_hash=cache_key,
             )
             if isinstance(cached, dict) and "results" in cached and cached.get("provider_mode") == provider_mode:
                 items = [TavilySearchItem.model_validate(x) for x in cached["results"]]
                 return TavilySearchResponse(
                     status="ok",
                     query=query,
-                    results=items[:MAX_TAVILY_RESULTS],
-                    evidence=self._to_evidence_refs(items, now_iso),
+                    results=items[:bounded_max],
+                    evidence=self._to_evidence_refs(items, now_iso, max_results=bounded_max),
                     cache_hit=True,
                     calls_used=calls_used_in_run,
                     provider_mode=provider_mode,
@@ -302,7 +440,7 @@ class TavilyPublicSearchTool:
             items = self._mock_results(query)
         else:
             try:
-                items = await self._call_live_tavily(query)
+                items = await self._call_live_tavily(query, max_results=bounded_max)
             except Exception as exc:
                 log_event(
                     _LOGGER,
@@ -315,14 +453,14 @@ class TavilyPublicSearchTool:
                     calls_used=calls_used_in_run + 1,
                 )
 
-        items = items[:MAX_TAVILY_RESULTS]
+        items = items[:bounded_max]
         if self.cache is not None:
             await self.cache.set(
                 ns="tavily",
                 tenant_id=tenant_id,
                 scope="public_web",
                 locale=locale,
-                payload_or_hash=query,
+                payload_or_hash=cache_key,
                 value={
                     "provider_mode": provider_mode,
                     "results": [item.model_dump(mode="json") for item in items],
@@ -334,8 +472,76 @@ class TavilyPublicSearchTool:
             status="ok",
             query=query,
             results=items,
-            evidence=self._to_evidence_refs(items, now_iso),
+            evidence=self._to_evidence_refs(items, now_iso, max_results=bounded_max),
             cache_hit=False,
             calls_used=calls_used_in_run + 1,
             provider_mode=provider_mode,
         )
+
+    async def search_products(
+        self,
+        query: str,
+        *,
+        max_price_vnd: int | None = None,
+        tenant_id: str = "public",
+        locale: str = "vi-VN",
+        calls_used_in_run: int = 0,
+    ) -> dict[str, Any]:
+        """Search public web for product listings with PII firewall, domain extraction, and VND price hints."""
+        raw_query = (query or "").strip()
+        allowed, reason = check_tavily_query_safety(raw_query)
+        if not allowed:
+            safe_q = redact_string(raw_query)
+            return {
+                "status": "blocked",
+                "query": safe_q,
+                "google_shopping_url": build_google_shopping_url(safe_q),
+                "items": [],
+                "evidence": [],
+                "provider_mode": "blocked",
+                "blocked_reason": reason,
+            }
+
+        enriched_query = f"{raw_query} mua chính hãng giá VND"
+        if max_price_vnd is not None and max_price_vnd > 0:
+            enriched_query = f"{enriched_query} dưới {max_price_vnd:,} VND"
+
+        res = await self.search(
+            enriched_query,
+            tenant_id=tenant_id,
+            locale=locale,
+            calls_used_in_run=calls_used_in_run,
+            max_results=5,
+        )
+
+        web_items: list[WebProductResult] = []
+        seen_urls: set[str] = set()
+        for item in res.results:
+            url = (item.url or "").strip()
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            domain = (urlparse(url).netloc or "").lower().removeprefix("www.")
+            price_hint = extract_vnd_price_hint(f"{item.title} {item.snippet}")
+            web_items.append(
+                WebProductResult(
+                    title=item.title,
+                    url=url,
+                    domain=domain,
+                    snippet=item.snippet,
+                    price_hint_vnd=price_hint,
+                )
+            )
+
+        out: dict[str, Any] = {
+            "status": res.status,
+            "query": raw_query,
+            "google_shopping_url": build_google_shopping_url(raw_query),
+            "items": [item.model_dump(mode="json") for item in web_items],
+            "evidence": res.evidence,
+            "cache_hit": res.cache_hit,
+            "provider_mode": res.provider_mode,
+        }
+        if res.blocked_reason is not None:
+            out["blocked_reason"] = res.blocked_reason
+        return out

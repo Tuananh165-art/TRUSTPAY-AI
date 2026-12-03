@@ -3,27 +3,27 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f8fafc;
+  --bg-canvas: #f5f9f8;
   --bg-surface: #ffffff;
-  --bg-elevated: #f1f5f9;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --border-subtle: #e2e8f0;
-  --accent-trust: #0f766e;
+  --bg-elevated: #eef5f3;
+  --text-primary: #0b1f1c;
+  --text-secondary: #4b6360;
+  --border-subtle: #dbe7e4;
+  --accent-trust: #0d7a6c;
   --accent-trust-fg: #ffffff;
   --status-pass: #15803d;
   --status-warn: #b45309;
   --status-danger: #b91c1c;
-  --focus-ring: #0284c7;
+  --focus-ring: #0ea5e9;
 }
 
 .dark {
-  --bg-canvas: #0b1120;
-  --bg-surface: #111827;
-  --bg-elevated: #1e293b;
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --border-subtle: #334155;
+  --bg-canvas: #071312;
+  --bg-surface: #0d1d1b;
+  --bg-elevated: #142b28;
+  --text-primary: #f1f7f6;
+  --text-secondary: #9bb3af;
+  --border-subtle: #1f3c38;
   --accent-trust: #14b8a6;
   --accent-trust-fg: #042f2e;
   --status-pass: #4ade80;
@@ -32,8 +32,24 @@
   --focus-ring: #38bdf8;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
 }

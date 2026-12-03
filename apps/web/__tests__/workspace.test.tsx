@@ -416,8 +416,10 @@ describe("TrustPay Web Workspace Unit Tests", () => {
       </>,
     );
 
-    expect(await screen.findByText("DEMO · MOCK MODE")).toBeInTheDocument();
-    expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
+    expect(await screen.findByText("Chế độ Sandbox (Mock)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Thông số kỹ thuật/i }));
+    expect(screen.getByText("DEMO · MOCK MODE")).toBeInTheDocument();
+    expect(screen.getByText("DEGRADED")).toBeInTheDocument();
     expect(screen.getByText(/Nguồn nội bộ đã kiểm soát/)).toBeInTheDocument();
     expect(screen.getByText(/Nguồn web công khai \(Chưa kiểm chứng\)/)).toBeInTheDocument();
     expect(screen.getByText(/Tài liệu cũ \(Stale\)/)).toBeInTheDocument();
@@ -435,6 +437,7 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     renderWithProviders(<StatusBanner />);
 
     expect(await screen.findByText("API OFFLINE", {}, { timeout: 3000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Thông số kỹ thuật/i }));
     expect(screen.queryByText(/DEMO.*MOCK MODE/)).not.toBeInTheDocument();
     expect(screen.queryByText(/AI:.*Mock/)).not.toBeInTheDocument();
   });
@@ -452,6 +455,8 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     });
 
     expect(await screen.findByText("API OFFLINE", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText("Chế độ Sandbox (Mock)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Thông số kỹ thuật/i }));
     expect(screen.getByText("DEMO · MOCK MODE")).toBeInTheDocument();
     expect(screen.getByText("DEGRADED")).toBeInTheDocument();
   });
@@ -468,7 +473,9 @@ describe("TrustPay Web Workspace Unit Tests", () => {
 
     renderWithProviders(<StatusBanner />);
 
-    expect(await screen.findByText("SANDBOX MODE")).toBeInTheDocument();
+    expect(await screen.findByText("SePay Sandbox")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Thông số kỹ thuật/i }));
+    expect(screen.getByText("SANDBOX MODE")).toBeInTheDocument();
     expect(screen.getByText("AI: Cấu hình model thật")).toBeInTheDocument();
     expect(screen.queryByText(/DEMO.*MOCK MODE/)).not.toBeInTheDocument();
   });

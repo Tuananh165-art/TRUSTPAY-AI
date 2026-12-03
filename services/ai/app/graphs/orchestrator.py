@@ -303,6 +303,10 @@ class TrustPayOrchestrator:
             }
             if out.get("quotes"):
                 completed_payload["quotes"] = out["quotes"]
+            if "web_products" in out:
+                completed_payload["web_products"] = out["web_products"]
+            if out.get("google_shopping_url"):
+                completed_payload["google_shopping_url"] = out["google_shopping_url"]
             await self._emit(
                 state,
                 "agent.completed",

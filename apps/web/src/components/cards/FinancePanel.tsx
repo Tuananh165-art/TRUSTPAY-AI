@@ -10,6 +10,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+const AFFORDABILITY_LABELS: Record<string, { label: string; tone: "pass" | "danger" | "warn" }> = {
+  AFFORDABLE: { label: "Đủ ngân sách chi trả", tone: "pass" },
+  EXCEEDS_AVAILABLE: { label: "Vượt số dư khả dụng", tone: "danger" },
+  EXCEEDS_PER_TX_CAP: { label: "Vượt hạn mức giao dịch", tone: "danger" },
+  INSUFFICIENT_DATA: { label: "Chưa đủ dữ liệu", tone: "warn" },
+};
+
 export function FinancePanel({
   proposedAmountVnd,
 }: {
@@ -26,12 +33,18 @@ export function FinancePanel({
 
   if (!token) return null;
 
+  const budgetTotal = data?.budget_vnd || 0;
+  const usedPct =
+    budgetTotal > 0
+      ? Math.min(100, Math.round(((data!.spent_vnd + data!.reserved_vnd) / budgetTotal) * 100))
+      : 0;
+
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
+    <Card className="overflow-hidden">
+      <CardHeader className="flex-row items-center justify-between bg-elevated/35">
         <CardTitle className="flex items-center gap-2">
           <Wallet className="h-4 w-4 text-trust" aria-hidden="true" />
-          Ngân sách & Sổ chi tiêu (VND)
+          <span>Ngân sách &amp; Chi tiêu</span>
         </CardTitle>
         <Button
           variant="ghost"
@@ -53,46 +66,46 @@ export function FinancePanel({
           <div role="alert" className="space-y-2 rounded-lg border border-red-600/30 bg-red-500/10 p-3 text-xs">
             <p className="font-medium text-status-danger">
               {error instanceof ApiClientError
-                ? `${error.message} (Req: ${error.request_id})`
+                ? error.message
                 : "Không thể tải dữ liệu ngân sách."}
             </p>
             <Button variant="outline" size="sm" onClick={() => void refetch()}>
-              Thử lại (chỉ đọc)
+              Thử lại
             </Button>
           </div>
         ) : data?.is_empty_ledger ? (
-          <div className="rounded-lg border border-amber-600/30 bg-amber-500/10 p-3 space-y-1.5">
+          <div className="rounded-xl border border-amber-600/30 bg-amber-500/10 p-3 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-status-warn">
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
               <span>Chưa có dữ liệu giao dịch tháng này</span>
             </div>
-            <p className="text-xs text-secondary">
+            <p className="text-xs text-secondary leading-relaxed">
               Hệ thống không tự suy đoán số dư khả dụng khi sổ chi tiêu trống.
               Mọi đề xuất thanh toán sẽ yêu cầu xác minh dữ liệu nguồn trước.
             </p>
           </div>
         ) : data ? (
-          <div className="space-y-3">
+          <div className="space-y-3 tabular-nums">
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg border border-subtle bg-elevated/60 p-2.5">
+              <div className="rounded-xl border border-subtle bg-elevated/50 p-2.5">
                 <div className="text-secondary">Ngân sách tháng</div>
                 <div className="mt-0.5 text-sm font-bold text-primary">
                   {formatVnd(data.budget_vnd)}
                 </div>
               </div>
-              <div className="rounded-lg border border-subtle bg-elevated/60 p-2.5">
+              <div className="rounded-xl border border-trust/25 bg-trust/5 p-2.5">
                 <div className="text-secondary">Khả dụng thực tế</div>
                 <div className="mt-0.5 text-sm font-bold text-trust">
                   {formatVnd(data.available_vnd)}
                 </div>
               </div>
-              <div className="rounded-lg border border-subtle bg-elevated/60 p-2.5">
+              <div className="rounded-xl border border-subtle bg-elevated/50 p-2.5">
                 <div className="text-secondary">Đã chi</div>
                 <div className="mt-0.5 font-semibold text-primary">
                   {formatVnd(data.spent_vnd)}
                 </div>
               </div>
-              <div className="rounded-lg border border-subtle bg-elevated/60 p-2.5">
+              <div className="rounded-xl border border-subtle bg-elevated/50 p-2.5">
                 <div className="text-secondary">Đang tạm giữ</div>
                 <div className="mt-0.5 font-semibold text-status-warn">
                   {formatVnd(data.reserved_vnd)}
@@ -100,20 +113,36 @@ export function FinancePanel({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-subtle px-3 py-2 text-xs">
+            {budgetTotal > 0 ? (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-secondary">
+                  <span>Mức sử dụng ngân sách</span>
+                  <span className="font-medium text-primary">{usedPct}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                  <div
+                    className="h-full rounded-full bg-trust transition-all"
+                    style={{ width: `${usedPct}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle px-3 py-2 text-xs">
               <span className="text-secondary">Hạn mức tối đa / giao dịch</span>
               <Badge variant="trust">{formatVnd(data.per_tx_cap_vnd)}</Badge>
             </div>
 
             {data.affordability_verdict ? (
               <div className="flex items-center justify-between text-xs">
-                <span className="text-secondary">Đánh giá khả năng chi trả</span>
+                <span className="text-secondary">Khả năng chi trả</span>
                 <Badge
                   variant={
-                    data.affordability_verdict === "AFFORDABLE" ? "pass" : "danger"
+                    AFFORDABILITY_LABELS[data.affordability_verdict]?.tone || "neutral"
                   }
                 >
-                  {data.affordability_verdict}
+                  {AFFORDABILITY_LABELS[data.affordability_verdict]?.label ||
+                    data.affordability_verdict}
                 </Badge>
               </div>
             ) : null}
@@ -137,7 +166,7 @@ export function FinancePanel({
             ) : null}
 
             <p className="text-[11px] text-secondary">
-              Cập nhật lúc: {formatDateTimeVN(data.as_of)}
+              Cập nhật: {formatDateTimeVN(data.as_of)}
             </p>
           </div>
         ) : null}

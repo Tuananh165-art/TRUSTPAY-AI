@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from app.core.auth import get_request_context
 from app.core.contracts import RequestContext
 from app.core.errors import ValidationAppError
+from app.core.redaction import redact_string
+from app.rag.tavily_tool import build_google_shopping_url
 from app.storage.base import OrderItemInput, OrderRecord, RepositoryPort, ResourceNotFoundError
 from app.storage.memory_repo import MemoryRepository
 from app.tools import sales_tools, shopping_tools
@@ -95,6 +97,36 @@ async def list_catalog_products(
         for p in products
     ]
     return {"items": items, "count": len(items)}
+
+
+@router.get("/commerce/web-search")
+async def search_commerce_web(
+    request: Request,
+    ctx: Annotated[RequestContext, Depends(get_request_context)],
+    q: str = Query(min_length=1, max_length=200),
+    max_price_vnd: int | None = Query(default=None, ge=0),
+) -> dict[str, Any]:
+    tavily_tool = getattr(request.app.state, "tavily_tool", None)
+    if tavily_tool is None:
+        return {
+            "status": "unavailable",
+            "query": q,
+            "google_shopping_url": build_google_shopping_url(redact_string(q)),
+            "items": [],
+            "evidence": [],
+            "provider_mode": "offline",
+        }
+    res = await tavily_tool.search_products(
+        q,
+        max_price_vnd=max_price_vnd,
+        tenant_id=ctx.tenant_id,
+        locale=ctx.locale,
+    )
+    res["evidence"] = [
+        ev.model_dump(mode="json") if hasattr(ev, "model_dump") else ev
+        for ev in res.get("evidence", [])
+    ]
+    return res
 
 
 @router.get("/sales/inventory")

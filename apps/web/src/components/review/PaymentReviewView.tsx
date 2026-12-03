@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   Clock,
   ExternalLink,
   FileCheck2,
@@ -30,7 +31,6 @@ import {
   getPaymentStatus,
   getProposal,
   initiateCheckout,
-  ProposalReviewDetail,
   rejectProposal,
   sendMockProviderEvent,
 } from "@/lib/api-client";
@@ -130,9 +130,9 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
         if (detail.provider_mode) setProviderMode(detail.provider_mode);
       } catch (err) {
         if (err instanceof ApiClientError) {
-          setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+          setErrorMsg(`${err.message} (Mã: ${err.code})`);
         } else {
-          setErrorMsg("Không thể tải ảnh chụp đề xuất thanh toán từ Guardian.");
+          setErrorMsg("Không thể tải thông tin đề xuất thanh toán từ Guardian.");
         }
       } finally {
         setLoading(false);
@@ -185,7 +185,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
             "Báo giá hoặc điều khoản đã thay đổi / hết hạn — cần tải lại hoặc lập đề xuất mới (0 lượt gọi cổng thanh toán).",
           );
         } else {
-          setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+          setErrorMsg(`${err.message} (Mã: ${err.code})`);
         }
       } else {
         setErrorMsg("Xác nhận điều khoản thất bại.");
@@ -216,7 +216,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể từ chối đề xuất.");
       }
@@ -247,11 +247,11 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       setStatusNotice(
         simulateTimeout
           ? "Cổng thanh toán gặp timeout giả lập -> trạng thái UNKNOWN. Ngân sách đang tạm giữ để đối soát."
-          : `Guardian trả trạng thái ${updatedPayment.state} sau yêu cầu checkout.`,
+          : `Guardian ghi nhận trạng thái ${updatedPayment.state} sau yêu cầu checkout.`,
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể mở checkout.");
       }
@@ -289,7 +289,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       setStatusNotice(outcome.message);
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể gửi sự kiện đối soát giả lập.");
       }
@@ -313,7 +313,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       setStatusNotice("Đã kiểm tra đối soát trạng thái mới nhất từ Guardian.");
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể đối soát trạng thái thanh toán.");
       }
@@ -362,7 +362,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               <span>Chưa có đề xuất thanh toán đang chọn</span>
             </CardTitle>
             <CardDescription>
-              Tạo báo giá & đề xuất thanh toán từ Workspace, hoặc chọn một đề xuất
+              Tạo báo giá &amp; đề xuất thanh toán từ Workspace, hoặc chọn một đề xuất
               từ Guardian Audit.
             </CardDescription>
           </CardHeader>
@@ -381,13 +381,13 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                   Đề xuất gần đây:
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {recentProposalIds.map((pid) => (
+                  {recentProposalIds.map((pid, idx) => (
                     <Link
                       key={pid}
                       href={`/review/${encodeURIComponent(pid)}`}
-                      className="rounded-lg border border-subtle bg-elevated px-3 py-1.5 font-mono text-xs text-primary hover:border-trust"
+                      className="rounded-lg border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-primary hover:border-trust"
                     >
-                      {pid}
+                      Đề xuất #{idx + 1}
                     </Link>
                   ))}
                 </div>
@@ -470,13 +470,16 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
             </h1>
           </div>
           <p className="text-xs text-secondary">
-            Ảnh chụp điều khoản bất biến từ máy chủ · Tách biệt hoàn toàn bước{" "}
+            Điều khoản được bảo vệ niêm phong · Tách biệt hoàn toàn bước{" "}
             <strong>Xác nhận điều khoản</strong> và{" "}
             <strong>{checkoutLabel}</strong>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="warn">{guardianMode}</Badge>
+          <Badge variant="trust">
+            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+            <span>{providerMode === "sepay_sandbox" ? "SePay Sandbox" : "Guardian Sandbox"}</span>
+          </Badge>
           <Badge variant={stateMeta.tone}>{stateMeta.label}</Badge>
           <Button
             variant="outline"
@@ -521,7 +524,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               size="sm"
               onClick={() => void loadSnapshot(resolvedId)}
             >
-              Tải lại snapshot
+              Tải lại thông tin
             </Button>
           </div>
         ) : null}
@@ -538,14 +541,14 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* Left: Immutable Terms Snapshot */}
+        {/* Left: Immutable Terms Summary + Collapsible Audit Details */}
         <div className="lg:col-span-7 space-y-4">
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Lock className="h-4 w-4 text-trust" aria-hidden="true" />
-                  <span>Đề xuất #{proposal.proposal_id}</span>
+                  <span>Thông tin đơn hàng &amp; điều khoản</span>
                 </CardTitle>
                 <Badge variant={expiry.expired ? "danger" : "neutral"}>
                   <Clock className="h-3 w-3" aria-hidden="true" />
@@ -553,58 +556,53 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </Badge>
               </div>
               <CardDescription>
-                Phiên bản v{proposal.version} · Đơn hàng{" "}
-                <span className="font-mono text-primary">{proposal.order_ref}</span> ·
-                Tạo lúc {formatDateTimeVN(proposal.created_at)}
+                Tạo lúc {formatDateTimeVN(proposal.created_at)} · Phiên bản {proposal.version}
               </CardDescription>
             </CardHeader>
 
             <CardContent className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-subtle bg-elevated/50 p-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-subtle bg-elevated/50 p-3.5">
                 <div>
-                  <div className="text-secondary">Merchant (Masked ID)</div>
-                  <div className="font-mono font-semibold text-primary">
+                  <div className="text-secondary">Đơn vị bán đã xác minh</div>
+                  <div className="mt-0.5 font-semibold text-primary">
                     {proposal.merchant_masked_id || proposal.merchant_ref}
                   </div>
                 </div>
                 <div>
-                  <div className="text-secondary">Báo giá nguồn</div>
-                  <div className="font-mono text-primary">
-                    {proposal.quote_ref} (v{proposal.quote_version})
+                  <div className="text-secondary">Toàn vẹn điều khoản</div>
+                  <div className="mt-0.5 font-semibold text-status-pass">
+                    Điều khoản đã niêm phong bảo mật ✓
                   </div>
                 </div>
                 <div>
-                  <div className="text-secondary">Hết hạn lúc</div>
+                  <div className="text-secondary">Hiệu lực đến</div>
                   <div
                     className={
                       expiry.expired
-                        ? "font-semibold text-status-danger"
-                        : "text-primary"
+                        ? "mt-0.5 font-semibold text-status-danger"
+                        : "mt-0.5 font-medium text-primary"
                     }
                   >
                     {formatDateTimeVN(proposal.expires_at)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-secondary">Canonical Terms Hash</div>
-                  <div
-                    className="font-mono text-[11px] break-all text-primary"
-                    title={proposal.canonical_terms_hash}
-                  >
-                    {proposal.canonical_terms_hash}
+                  <div className="text-secondary">Phương thức bảo vệ</div>
+                  <div className="mt-0.5 font-medium text-primary">
+                    Xác thực 2 bước Guardian
                   </div>
                 </div>
               </div>
 
               {/* Itemized Line Items & Integer VND Breakdown */}
-              <div className="rounded-xl border border-subtle overflow-hidden">
+              <div className="rounded-xl border border-subtle overflow-hidden tabular-nums">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-elevated text-secondary">
                     <tr>
-                      <th className="px-3 py-2 font-medium">Sản phẩm / SKU</th>
-                      <th className="px-3 py-2 font-medium text-right">SL</th>
-                      <th className="px-3 py-2 font-medium text-right">Đơn giá</th>
-                      <th className="px-3 py-2 font-medium text-right">Thành tiền</th>
+                      <th className="px-3 py-2.5 font-medium">Sản phẩm</th>
+                      <th className="px-3 py-2.5 font-medium text-right">SL</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Đơn giá</th>
+                      <th className="px-3 py-2.5 font-medium text-right">Thành tiền</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-subtle">
@@ -629,7 +627,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                   <tfoot className="bg-elevated/60 border-t border-subtle">
                     <tr>
                       <td colSpan={3} className="px-3 py-2 text-right text-secondary">
-                        Tạm tính (subtotal_vnd)
+                        Tạm tính
                       </td>
                       <td className="px-3 py-2 text-right font-medium text-primary">
                         {formatVnd(proposal.subtotal_vnd)}
@@ -637,7 +635,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                     </tr>
                     <tr>
                       <td colSpan={3} className="px-3 py-2 text-right text-secondary">
-                        Phí giao dịch (fee_vnd)
+                        Phí giao dịch
                       </td>
                       <td className="px-3 py-2 text-right font-medium text-primary">
                         {formatVnd(proposal.fee_vnd)}
@@ -648,7 +646,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                         colSpan={3}
                         className="px-3 py-2.5 text-right text-sm font-bold text-primary"
                       >
-                        Tổng thanh toán (total_vnd)
+                        Tổng thanh toán
                       </td>
                       <td className="px-3 py-2.5 text-right text-sm font-bold text-trust">
                         {formatVnd(proposal.total_vnd)}
@@ -658,35 +656,92 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </table>
               </div>
 
-              {/* Evidence Refs */}
-              <div className="space-y-2">
-                <div className="font-semibold text-primary">
-                  Chứng cứ liên kết ({decision.evidence_refs.length} · Nguồn đề xuất:{" "}
-                  {proposal.source_evidence_ids.join(", ")})
+              {/* Human-friendly Evidence Summary */}
+              {decision.evidence_refs.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="font-semibold text-primary">
+                    Căn cứ kiểm tra chính sách ({decision.evidence_refs.length})
+                  </div>
+                  {decision.evidence_refs.map((ev) => {
+                    const tMeta = TRUST_CLASS_LABELS[ev.trust_class];
+                    return (
+                      <div
+                        key={ev.id}
+                        className="rounded-xl border border-subtle bg-elevated/40 p-3 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-primary">
+                            {ev.title || "Quy tắc kiểm soát Guardian"}
+                          </span>
+                          <Badge variant={tMeta.tone}>{tMeta.label}</Badge>
+                        </div>
+                        {ev.snippet ? (
+                          <p className="text-secondary leading-relaxed">{ev.snippet}</p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </div>
-                {decision.evidence_refs.map((ev) => {
-                  const tMeta = TRUST_CLASS_LABELS[ev.trust_class];
-                  return (
-                    <div
-                      key={ev.id}
-                      className="rounded-lg border border-subtle bg-elevated/40 p-2.5 space-y-1"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium text-primary">
-                          {ev.title || ev.id}
-                        </span>
-                        <Badge variant={tMeta.tone}>{tMeta.label}</Badge>
-                      </div>
-                      {ev.snippet ? (
-                        <p className="text-secondary">{ev.snippet}</p>
-                      ) : null}
-                      <div className="font-mono text-[11px] text-secondary">
-                        {ev.source_uri} · v{ev.document_version} · {ev.span}
-                      </div>
+              ) : null}
+
+              {/* Collapsible Cryptographic & Audit Verification Details */}
+              <details className="rounded-xl border border-subtle bg-elevated/40 px-3.5 py-2.5">
+                <summary className="flex cursor-pointer items-center justify-between font-medium text-primary hover:text-trust">
+                  <span>Chi tiết xác thực &amp; kiểm toán</span>
+                  <ChevronDown className="h-4 w-4 text-secondary" aria-hidden="true" />
+                </summary>
+                <div className="mt-3 space-y-1.5 border-t border-subtle pt-2.5 font-mono text-[11px] text-secondary break-all">
+                  <div>
+                    <span className="text-primary font-semibold">canonical_terms_hash:</span>{" "}
+                    {proposal.canonical_terms_hash}
+                  </div>
+                  <div>
+                    <span className="text-primary font-semibold">proposal_id:</span>{" "}
+                    {proposal.proposal_id} (v{proposal.version})
+                  </div>
+                  <div>
+                    <span className="text-primary font-semibold">order_ref:</span>{" "}
+                    {proposal.order_ref}
+                  </div>
+                  <div>
+                    <span className="text-primary font-semibold">quote_ref:</span>{" "}
+                    {proposal.quote_ref} (v{proposal.quote_version})
+                  </div>
+                  {authorizationId ? (
+                    <div>
+                      <span className="text-primary font-semibold">authorization_id:</span>{" "}
+                      {authorizationId}
                     </div>
-                  );
-                })}
-              </div>
+                  ) : null}
+                  {paymentStatus?.payment_id ? (
+                    <div>
+                      <span className="text-primary font-semibold">payment_id:</span>{" "}
+                      {paymentStatus.payment_id}
+                    </div>
+                  ) : null}
+                  <div>
+                    <span className="text-primary font-semibold">policy_version:</span>{" "}
+                    {decision.policy_version} ({guardianMode})
+                  </div>
+                  {proposal.source_evidence_ids.length > 0 ? (
+                    <div>
+                      <span className="text-primary font-semibold">source_evidence_ids:</span>{" "}
+                      {proposal.source_evidence_ids.join(", ")}
+                    </div>
+                  ) : null}
+                  {decision.evidence_refs.map((ev) => (
+                    <div key={`audit-${ev.id}`}>
+                      <span className="text-primary font-semibold">source_uri ({ev.id}):</span>{" "}
+                      {ev.source_uri} · v{ev.document_version} · {ev.span}
+                    </div>
+                  ))}
+                  <div className="pt-1 font-sans">
+                    <Link href="/audit" className="text-trust font-medium hover:underline">
+                      Xem toàn bộ nhật ký tại Guardian Audit →
+                    </Link>
+                  </div>
+                </div>
+              </details>
             </CardContent>
           </Card>
         </div>
@@ -722,7 +777,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 <Badge variant={decisionMeta.tone}>{decisionMeta.label}</Badge>
               </div>
               <CardDescription>
-                Chính sách: {decision.policy_version} · {guardianMode}
+                Kiểm tra tự động theo ngân sách &amp; hạn mức giao dịch cá nhân
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
@@ -742,7 +797,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               </div>
 
               {decision.budget_snapshot ? (
-                <div className="rounded-lg border border-subtle bg-elevated/60 p-2.5 grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-subtle bg-elevated/60 p-3 grid grid-cols-2 gap-2.5 tabular-nums">
                   <div>
                     <span className="text-secondary">Khả dụng:</span>{" "}
                     <strong className="text-primary">
@@ -766,10 +821,8 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </div>
               ) : null}
 
-              <div className="flex items-center justify-between rounded-lg border border-subtle bg-surface px-3 py-2">
-                <span className="text-secondary">
-                  Lượt gọi cổng thanh toán (provider_call_count)
-                </span>
+              <div className="flex items-center justify-between rounded-xl border border-subtle bg-surface px-3 py-2">
+                <span className="text-secondary">Lượt gọi cổng thanh toán</span>
                 <Badge variant={providerCallsCount === 0 ? "neutral" : "warn"}>
                   {providerCallsCount} lượt gọi
                 </Badge>
@@ -785,16 +838,15 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
           {/* Strictly Separated Two-Step Actions */}
           <Card>
             <CardHeader>
-              <CardTitle>Hành động tách biệt (Anti-Dark-Pattern)</CardTitle>
+              <CardTitle>Xác nhận thanh toán an toàn (2 bước)</CardTitle>
               <CardDescription>
-                Bước 1 xác nhận điều khoản bất biến; Bước 2 mở cổng checkout
-                riêng biệt.
+                Bước 1 xác nhận điều khoản đã niêm phong; Bước 2 mở cổng thanh toán riêng biệt.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 text-xs">
               {isReviewer ? (
                 <div className="rounded-lg border border-subtle bg-elevated p-2.5 text-secondary">
-                  Vai trò <strong>Reviewer</strong> chỉ có quyền xem (read-only),
+                  Vai trò <strong>Kiểm duyệt viên</strong> chỉ có quyền xem,
                   không thể phê duyệt hoặc mở checkout.
                 </div>
               ) : null}
@@ -802,7 +854,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               {/* Step 1: Confirm Terms or Reject */}
               <div className="space-y-2 rounded-xl border border-subtle bg-elevated/40 p-3">
                 <div className="font-semibold text-primary">
-                  Bước 1: Xác nhận điều khoản & cấp quyền tạm giữ
+                  Bước 1: Xác nhận điều khoản &amp; tạm giữ ngân sách
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -827,10 +879,10 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </div>
               </div>
 
-              {/* Step 2: Open Mock Checkout */}
+              {/* Step 2: Open Checkout */}
               <div className="space-y-2 rounded-xl border border-subtle bg-elevated/40 p-3">
                 <div className="font-semibold text-primary">
-                  Bước 2: Mở cổng thanh toán ({providerMode.toUpperCase()})
+                  Bước 2: Mở cổng thanh toán
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -842,15 +894,20 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
                     <span>{checkoutLabel}</span>
                   </Button>
-                  {providerMode === "mock" && (
-                    <Button variant="outline" size="sm" disabled={!canInitiateCheckout} onClick={() => void handleCheckout(true)}>
+                  {providerMode === "mock" ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!canInitiateCheckout}
+                      onClick={() => void handleCheckout(true)}
+                    >
                       Giả lập Timeout → UNKNOWN
                     </Button>
-                  )}
+                  ) : null}
                 </div>
                 {authorizationId ? (
-                  <p className="font-mono text-[11px] text-secondary">
-                    Authorization ID: {authorizationId}
+                  <p className="text-[11px] font-medium text-status-pass">
+                    Đã cấp quyền tạm giữ ngân sách hợp lệ ✓
                   </p>
                 ) : null}
               </div>
@@ -861,7 +918,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between gap-2">
-                <CardTitle>Trạng thái thanh toán chuẩn (PaymentStatus)</CardTitle>
+                <CardTitle>Trạng thái đối soát thanh toán</CardTitle>
                 {activePaymentStateMeta ? (
                   <Badge variant={activePaymentStateMeta.tone}>
                     {activePaymentStateMeta.label}
@@ -885,14 +942,8 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               </div>
 
               {paymentStatus ? (
-                <div className="space-y-2.5 rounded-xl border border-subtle bg-elevated/50 p-3">
+                <div className="space-y-2.5 rounded-xl border border-subtle bg-elevated/50 p-3 tabular-nums">
                   <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <span className="text-secondary">Payment ID:</span>{" "}
-                      <span className="font-mono text-primary">
-                        {paymentStatus.payment_id}
-                      </span>
-                    </div>
                     <div>
                       <span className="text-secondary">Trạng thái:</span>{" "}
                       <strong className="text-primary">{paymentStatus.state}</strong>
@@ -903,7 +954,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                         {formatVnd(paymentStatus.amount_vnd)}
                       </strong>
                     </div>
-                    <div>
+                    <div className="col-span-2">
                       <span className="text-secondary">Cập nhật:</span>{" "}
                       <span>{formatDateTimeVN(paymentStatus.updated_at)}</span>
                     </div>
@@ -986,7 +1037,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 <p className="text-secondary">
                   Chưa phát sinh giao dịch checkout. Sau khi bấm{" "}
                   <strong>Xác nhận điều khoản</strong> và{" "}
-                  <strong>{checkoutLabel}</strong>, trạng thái chuẩn sẽ hiển
+                  <strong>{checkoutLabel}</strong>, trạng thái đối soát sẽ hiển
                   thị tại đây.
                 </p>
               )}

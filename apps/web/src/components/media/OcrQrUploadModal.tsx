@@ -878,7 +878,6 @@ export function OcrQrUploadModal({
                   {vietqr?.is_vietqr_napas ? (
                     <Badge variant="pass">VietQR Napas Chuẩn</Badge>
                   ) : null}
-                  <Badge variant="neutral">ID: {result.media_id}</Badge>
                 </div>
 
                 {/* Editable Fields (MoMo Bill style) */}

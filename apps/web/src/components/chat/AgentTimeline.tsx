@@ -19,14 +19,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 type TimelineId = AgentId | "retrieval";
 const AGENT_LABELS: Record<TimelineId, string> = {
-  orchestrator: "Điều phối viên (Orchestrator)",
-  shopping: "Trợ lý Mua sắm (Shopping)",
-  finance: "Trợ lý Tài chính (Finance)",
-  sales: "Trợ lý Bán hàng (Sales A2A)",
-  personal: "Trợ lý Cá nhân (Personal)",
-  payment: "Trợ lý Thanh toán (Payment)",
-  evaluator: "Kiểm định chất lượng (Evaluator)",
-  retrieval: "Tra cứu tài liệu (RAG)",
+  orchestrator: "Điều phối viên",
+  shopping: "Trợ lý Mua sắm",
+  finance: "Trợ lý Tài chính",
+  sales: "Trợ lý Bán hàng",
+  personal: "Trợ lý Cá nhân",
+  payment: "Trợ lý Thanh toán",
+  evaluator: "Kiểm định chất lượng",
+  retrieval: "Tra cứu tài liệu",
 };
 
 function timelineId(agentId: AgentId, stepId?: string | null): TimelineId {
@@ -140,21 +140,19 @@ export function AgentTimeline({
             : "Hoàn tất";
 
   return (
-    <Card className="border-subtle/80 bg-surface/90 shadow-sm overflow-hidden transition-all">
-      <CardHeader
-        className="py-2.5 px-3 md:px-4"
-      >
+    <Card className="border-subtle/80 bg-surface/95 shadow-sm overflow-hidden transition-all">
+      <CardHeader className="py-2.5 px-3 md:px-4">
         <CardTitle className="flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-trust/15 text-trust shrink-0">
               <Bot className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <span className="font-medium text-primary truncate">
-              Tiến trình 5 Trợ lý & Kiểm định (SSE)
+              Tiến trình 5 Trợ lý &amp; Kiểm định (SSE)
             </span>
             {rows.length > 0 && (
-              <span className="text-[11px] text-secondary hidden sm:inline">
-                ({completedCount}/{rows.length} hoàn thành)
+              <span className="text-[11px] text-secondary hidden sm:inline tabular-nums">
+                ({completedCount}/{rows.length} bước)
               </span>
             )}
           </div>
@@ -193,7 +191,7 @@ export function AgentTimeline({
             {rows.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-secondary py-1">
                 <Clock className="h-3.5 w-3.5 animate-pulse text-trust" aria-hidden="true" />
-                <span>Đang kết nối đồ thị điều phối đa tác tử (LangGraph)...</span>
+                <span>Đang kết nối các trợ lý AI...</span>
               </div>
             ) : (
               <ul className="space-y-1.5">
@@ -238,8 +236,8 @@ export function AgentTimeline({
 
                       <div className="flex items-center gap-1.5">
                         {row.latencyMs !== undefined ? (
-                          <span className="text-[10px] text-secondary font-mono">
-                            {row.latencyMs}ms · {row.toolCalls ?? 0} tool
+                          <span className="text-[10px] text-secondary tabular-nums">
+                            {row.latencyMs}ms · {row.toolCalls ?? 0} công cụ
                           </span>
                         ) : null}
                         <Badge

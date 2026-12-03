@@ -96,6 +96,7 @@ def init_app_state(app: FastAPI, settings: Settings | None = None) -> None:
         tool_registry=tool_registry,
         sales_a2a_client=sales_a2a_client,
         memory_service=memory_service,
+        rag_pipeline=rag_pipeline,
     )
     orchestrator = TrustPayOrchestrator(
         llm_bundle=llm_bundle,
@@ -109,6 +110,7 @@ def init_app_state(app: FastAPI, settings: Settings | None = None) -> None:
     app.state.repo = repo
     app.state.cache = cache
     app.state.llm_bundle = llm_bundle
+    app.state.tavily_tool = tavily_tool
     app.state.rag_pipeline = rag_pipeline
     app.state.ingestion_service = ingestion_service
     app.state.memory_service = memory_service

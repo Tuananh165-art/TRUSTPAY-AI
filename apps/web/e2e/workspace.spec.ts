@@ -26,7 +26,8 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       .click();
 
     await page.waitForURL("**/");
-    await expect(page.getByText("DEMO · MOCK MODE")).toBeVisible();
+    await expect(page.getByAltText("Logo đội TD26-TEFAMP").first()).toBeVisible();
+    await expect(page.getByText("Chế độ Sandbox (Mock)")).toBeVisible();
     await expect(page.getByText("2.300.000 ₫").first()).toBeVisible();
 
     // Create an opt-in memory and draft a proposal under Tenant A to verify isolation
@@ -150,8 +151,9 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     await reviewLink.click();
     await page.waitForURL("**/review/**");
 
-    // Verify provider_call_count == 0 BEFORE approval and Checkout disabled
+    // Verify provider_call_count == 0 BEFORE approval, clean UI hides raw sha256 until expanded, and Checkout disabled
     await expect(page.getByText("0 lượt gọi", { exact: true })).toBeVisible();
+    await expect(page.getByText("Điều khoản đã niêm phong bảo mật ✓")).toBeVisible();
     const approveBtn = page.getByRole("button", {
       name: "Xác nhận điều khoản",
     });
@@ -648,5 +650,32 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       () => document.documentElement.scrollWidth <= window.innerWidth + 1,
     );
     expect(mobileOverflow).toBe(true);
+  });
+
+  test("Scenario 6: Live Web / Google Shopping Links on Product Search", async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "Desktop live Web/Google shopping suite");
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.goto("/login");
+    await page
+      .locator("div.rounded-xl")
+      .filter({ hasText: "Minh Anh · Cá nhân (Tenant A)" })
+      .getByRole("button", { name: "Vào Workspace" })
+      .click();
+    await page.waitForURL("**/");
+
+    await page.fill(
+      'textarea[aria-label="Nhập tin nhắn tiếng Việt"]',
+      "Tìm tai nghe Sony WH-1000XM5 kèm link mua trên web",
+    );
+    await page.getByRole("button", { name: "Gửi" }).click();
+
+    await expect(
+      page.getByText(/Sản phẩm tìm thấy trên Web \/ Google/i).first(),
+    ).toBeVisible({ timeout: 25_000 });
+    const gShopLink = page.getByRole("link", { name: /Tìm thêm trên Google Shopping/i }).first();
+    await expect(gShopLink).toHaveAttribute("href", /google\.com\/search\?tbm=shop/);
   });
 });

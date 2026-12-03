@@ -94,6 +94,24 @@ export interface CatalogProduct {
   category?: string;
 }
 
+export interface WebProductResult {
+  title: string;
+  url: string;
+  domain?: string;
+  snippet?: string;
+  price_hint_vnd?: number | null;
+  source_type?: string;
+  trust_class?: string;
+}
+
+export interface WebProductSearchResponse {
+  query?: string;
+  items: WebProductResult[];
+  google_shopping_url?: string | null;
+  count?: number;
+  status?: string;
+}
+
 export interface CreateOrderDraftRequest {
   quote_ref: string;
   sku: string;
@@ -454,6 +472,22 @@ export function getCatalogProducts(
   if (params?.limit !== undefined) qs.set("limit", String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return apiFetch<{ items: CatalogProduct[] }>(`/catalog/products${suffix}`, {
+    token,
+  });
+}
+
+export function searchWebProducts(
+  token: string,
+  q: string,
+  maxPriceVnd?: number,
+): Promise<WebProductSearchResponse> {
+  const qs = new URLSearchParams();
+  if (q.trim()) qs.set("q", q.trim());
+  if (maxPriceVnd !== undefined && Number.isFinite(maxPriceVnd) && maxPriceVnd > 0) {
+    qs.set("max_price_vnd", String(Math.trunc(maxPriceVnd)));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<WebProductSearchResponse>(`/commerce/web-search${suffix}`, {
     token,
   });
 }

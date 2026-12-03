@@ -7,8 +7,10 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronDown,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   ShieldOff,
 } from "lucide-react";
 import {
@@ -92,7 +94,7 @@ export function GuardianAuditView() {
       if (res.guardian_mode) setGuardianMode(res.guardian_mode);
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể tải nhật ký kiểm toán Guardian.");
       }
@@ -166,7 +168,7 @@ export function GuardianAuditView() {
       await loadAudit();
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
+        setErrorMsg(`${err.message} (Mã: ${err.code})`);
       } else {
         setErrorMsg("Không thể thu hồi quyền ủy quyền.");
       }
@@ -201,16 +203,18 @@ export function GuardianAuditView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold text-primary">
-            Nhật ký kiểm toán & Ủy quyền Guardian (Audit Trail)
+            Nhật ký kiểm toán &amp; Ủy quyền Guardian (Audit Trail)
           </h1>
           <p className="text-xs text-secondary">
-            Dòng thời gian đã che giấu thông tin nhạy cảm (redacted), mã lý do chính
-            sách và thu hồi quyền ủy quyền chưa sử dụng (T22).
+            Theo dõi toàn bộ dấu vết xác thực, lý do phê duyệt/từ chối và thu hồi quyền ủy quyền chưa thanh toán.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="warn">{guardianMode}</Badge>
-          <Badge variant="neutral">Tenant: {user.tenant_id}</Badge>
+          <Badge variant="trust" title={guardianMode}>
+            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+            <span>Bảo vệ Guardian</span>
+          </Badge>
+          <Badge variant="neutral">{user.tenant_id}</Badge>
           <Button
             variant="outline"
             size="sm"
@@ -247,7 +251,7 @@ export function GuardianAuditView() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-trust" aria-hidden="true" />
-            <span>Phạm vi ủy quyền & Thu hồi quyền (Revoke)</span>
+            <span>Phạm vi ủy quyền &amp; Thu hồi quyền (Revoke)</span>
           </CardTitle>
           <CardDescription>
             Thu hồi quyền ủy quyền chưa thanh toán để giải phóng ngân sách tạm giữ và
@@ -257,8 +261,7 @@ export function GuardianAuditView() {
         <CardContent className="space-y-3 text-xs">
           {authorizations.length === 0 ? (
             <p className="text-secondary">
-              Chưa ghi nhận mã ủy quyền (authorization_id) nào trong phạm vi người
-              dùng hiện tại.
+              Chưa ghi nhận mã ủy quyền nào trong phạm vi tài khoản hiện tại.
             </p>
           ) : (
             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -327,7 +330,7 @@ export function GuardianAuditView() {
           >
             <Input
               aria-label="Nhập authorization_id hoặc proposal_id để thu hồi"
-              placeholder="Nhập authorization_id hoặc proposal_id (ví dụ: auth-...)"
+              placeholder="Nhập mã ủy quyền hoặc mã đề xuất (vd: auth-...)"
               value={manualAuthId}
               onChange={(e) => setManualAuthId(e.target.value)}
               className="max-w-sm font-mono text-xs"
@@ -350,16 +353,15 @@ export function GuardianAuditView() {
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <CardTitle>Dòng thời gian sự kiện (Redacted)</CardTitle>
+              <CardTitle>Dòng thời gian sự kiện (Đã che dữ liệu nhạy cảm)</CardTitle>
               <CardDescription>
-                Hiển thị {filteredEvents.length} / {events.length} sự kiện trong phạm
-                vi tenant {user.tenant_id}.
+                Hiển thị {filteredEvents.length} / {events.length} sự kiện kiểm toán hợp lệ.
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 aria-label="Tìm kiếm nhật ký kiểm toán"
-                placeholder="Lọc theo mã đề xuất, action, reason code..."
+                placeholder="Lọc theo mã đề xuất, hành động, lý do..."
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 className="w-64 text-xs"
@@ -388,7 +390,7 @@ export function GuardianAuditView() {
             </div>
           ) : filteredEvents.length === 0 ? (
             <div className="rounded-xl border border-dashed border-subtle bg-elevated/40 p-6 text-center text-xs text-secondary">
-              Chưa có sự kiện audit nào khớp bộ lọc. Hãy thử chạy luồng mua sắm /
+              Chưa có sự kiện kiểm toán nào khớp bộ lọc. Hãy thử chạy luồng mua sắm /
               duyệt thanh toán ở Workspace.
             </div>
           ) : (
@@ -446,9 +448,15 @@ export function GuardianAuditView() {
                   </div>
 
                   {ev.details && Object.keys(ev.details).length > 0 ? (
-                    <pre className="overflow-x-auto rounded-lg border border-subtle bg-surface p-2 font-mono text-[11px] text-secondary">
-                      {JSON.stringify(ev.details)}
-                    </pre>
+                    <details className="rounded-lg border border-subtle/80 bg-surface px-2.5 py-1.5">
+                      <summary className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-secondary hover:text-primary">
+                        <span>Chi tiết kỹ thuật</span>
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      </summary>
+                      <pre className="mt-1.5 overflow-x-auto border-t border-subtle/60 pt-1.5 font-mono text-[11px] text-secondary">
+                        {JSON.stringify(ev.details, null, 2)}
+                      </pre>
+                    </details>
                   ) : null}
                 </div>
               ))}

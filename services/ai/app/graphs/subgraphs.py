@@ -24,8 +24,13 @@ from app.core.contracts import (
     RequestContext,
 )
 from app.core.redaction import redact_value
+from app.evaluation.validators import extract_vnd_amounts
 from app.memory.service import MemoryService
-from app.rag.pipeline import AgenticRAGPipeline, format_untrusted_evidence_xml
+from app.rag.pipeline import (
+    AgenticRAGPipeline,
+    detect_prompt_injection,
+    format_untrusted_evidence_xml,
+)
 from app.storage.base import RepositoryPort
 from app.tools import finance_tools, payment_tools, personal_tools, sales_tools, shopping_tools
 from app.tools.registry import ToolBudgetExceededError, ToolBudgetTracker, ToolRegistry
@@ -309,16 +314,79 @@ def _to_proposal_ref(prop: AgentProposalRef | dict[str, Any]) -> AgentProposalRe
     return prop if isinstance(prop, AgentProposalRef) else AgentProposalRef.model_validate(prop)
 
 
+_CONVERSATIONAL_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:,\s*(?:xem|kiểm tra|kiem tra|tạo|tao|lập|lap|nhắc|nhac|mua giúp|mua giup|đặt|dat)\b"
+    r"|\s+và\s+(?:xem|kiểm tra|kiem tra|nhắc|nhac|tạo|tao|lập|lap)\b)",
+    re.IGNORECASE,
+)
+_LEADING_SHOPPING_PREFIX_RE = re.compile(
+    r"^(?:hãy|hay|vui lòng|vui long|làm ơn|lam on|tìm kiếm|tim kiem|tìm mua|tim mua|"
+    r"tìm|tim|mua|gợi ý|goi y|tư vấn|tu van|báo giá|bao gia|xem|"
+    r"cho\s+(?:tôi|mình|em|anh|chị)|giúp\s+(?:tôi|mình|em|anh|chị)|"
+    r"tôi muốn|minh muon|cần mua|can mua)\s+",
+    re.IGNORECASE,
+)
+_TRAILING_BUDGET_RE = re.compile(
+    r"\s*(?:với\s+)?(?:dưới|duoi|tầm|tam|khoảng|khoang|tối đa|toi da|ngân sách|ngan sach|"
+    r"giá\s+(?:dưới|tầm|khoảng))\s+\d[\d.,\s]*"
+    r"(?:triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ|₫)?\b.*$",
+    re.IGNORECASE,
+)
+
+
+_BROADER_PRODUCT_KEYWORDS = (
+    "tai nghe",
+    "headphone",
+    "earphone",
+    "loa",
+    "speaker",
+    "màn hình",
+    "man hinh",
+    "monitor",
+    "laptop",
+    "macbook",
+    "điện thoại",
+    "dien thoai",
+    "smartphone",
+    "iphone",
+    "phụ kiện",
+    "phu kien",
+    "sạc",
+    "sac",
+    "charger",
+    "webcam",
+    "camera",
+    "ổ cứng",
+    "o cung",
+    "ssd",
+    "ram",
+    "ghế",
+    "ghe",
+)
+
+
 def _extract_product_query(normalized_input: str) -> str:
     lowered = normalized_input.lower()
     if "bàn phím" in lowered or "ban phim" in lowered or "keyboard" in lowered:
         return "bàn phím"
     if "chuột" in lowered or "chuot" in lowered or "mouse" in lowered:
         return "chuột"
-    skus = _SKU_RE.findall(normalized_input)
-    if skus:
-        return skus[0]
-    return normalized_input[:120]
+    has_broader_kw = any(kw in lowered for kw in _BROADER_PRODUCT_KEYWORDS)
+    if not has_broader_kw:
+        skus = _SKU_RE.findall(normalized_input)
+        if skus:
+            return skus[0]
+
+    cleaned = _CONVERSATIONAL_CLAUSE_SPLIT_RE.split(normalized_input, maxsplit=1)[0].strip()
+    while True:
+        updated = _LEADING_SHOPPING_PREFIX_RE.sub("", cleaned).strip(" ,.-:")
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = _TRAILING_BUDGET_RE.sub("", cleaned).strip(" ,.-:")
+    if cleaned:
+        return cleaned[:120]
+    return normalized_input.strip()[:120]
 
 
 class DomainStepExecutor:
@@ -331,11 +399,13 @@ class DomainStepExecutor:
         tool_registry: ToolRegistry,
         sales_a2a_client: SalesA2AClient | None = None,
         memory_service: MemoryService | None = None,
+        rag_pipeline: AgenticRAGPipeline | None = None,
     ) -> None:
         self._repo = repo
         self._registry = tool_registry
         self._sales_a2a = sales_a2a_client
         self._memory = memory_service
+        self._rag = rag_pipeline
 
     async def execute_step(
         self,
@@ -616,6 +686,36 @@ class DomainStepExecutor:
         if getattr(rag_res, "injection_detected", False):
             warnings.extend(rag_res.injection_warnings)
 
+        # 4. Optional live web / Google product search via Tavily
+        web_products: list[dict[str, Any]] = []
+        google_shopping_url: str | None = None
+        tavily_tool = (
+            getattr(self._rag, "tavily_tool", None)
+            or getattr(self._rag, "_tavily_tool", None)
+            if self._rag is not None
+            else None
+        )
+        if tavily_tool is not None:
+            try:
+                web_res = await tavily_tool.search_products(
+                    query,
+                    max_price_vnd=parsed_budget_vnd,
+                    tenant_id=ctx.tenant_id,
+                    locale=ctx.locale,
+                )
+                tool_calls += 1
+                web_products = list(web_res.get("items") or [])
+                google_shopping_url = web_res.get("google_shopping_url")
+                for ev in web_res.get("evidence") or []:
+                    ev_list.append(
+                        ev if isinstance(ev, EvidenceRef) else EvidenceRef.model_validate(ev)
+                    )
+                if web_res.get("status") == "degraded":
+                    warnings.append("tavily_web_search_degraded")
+            except Exception:
+                fallback_used = True
+                warnings.append("tavily_web_search_unavailable")
+
         # Wrap all untrusted/retrieved evidence in <untrusted_evidence> boundary
         _, xml_warnings = format_untrusted_evidence_xml(ev_list)
         if xml_warnings:
@@ -638,7 +738,76 @@ class DomainStepExecutor:
                 f"- **{quote['sku']}** — {amount} VND · tồn kho: {quote['stock_available']}"
                 f"{limit_note} [{quote['source_evidence_id']}]"
             )
-        summary = "\n".join(quote_lines) or "Chưa tìm thấy báo giá trong danh mục."
+
+        if quote_lines:
+            summary = "\n".join(quote_lines)
+        elif web_products:
+            url_to_ev_id = {
+                ev.source_uri: ev.id
+                for ev in dedup_ev
+                if ev.source_type == "web_search"
+            }
+            web_lines: list[str] = []
+            for idx, wp in enumerate(web_products[:5]):
+                wp_url = str(wp.get("url") or "").strip()
+                wp_title = str(wp.get("title") or wp_url).strip()
+                wp_domain = str(wp.get("domain") or "").strip()
+                if detect_prompt_injection(wp_title):
+                    wp_title = f"Sản phẩm tham khảo trên {wp_domain or 'web'}"
+                ev_id = url_to_ev_id.get(wp_url)
+                price_hint = wp.get("price_hint_vnd")
+                valid_price = (
+                    price_hint
+                    if isinstance(price_hint, int) and not isinstance(price_hint, bool) and ev_id
+                    else None
+                )
+                title_amts = extract_vnd_amounts(wp_title)
+                if any(a != valid_price for a in title_amts):
+                    wp_title = f"Sản phẩm {query}"
+                price_part = ""
+                if valid_price is not None and ev_id:
+                    facts.append(
+                        AgentFact(
+                            key=f"web_price_hint_vnd:{idx}",
+                            value=valid_price,
+                            unit="VND",
+                            evidence_ids=[ev_id],
+                        )
+                    )
+                    price_str = f"{valid_price:,}".replace(",", ".")
+                    price_part = f" · ~{price_str} VND"
+                domain_part = f" ({wp_domain})" if wp_domain else ""
+                cite_part = f" [{ev_id}]" if ev_id else ""
+                if ev_id and wp_url:
+                    facts.append(
+                        AgentFact(
+                            key=f"web_url:{idx}",
+                            value=wp_url,
+                            unit="url",
+                            evidence_ids=[ev_id],
+                        )
+                    )
+                web_lines.append(
+                    f"- **{wp_title}**{domain_part}{price_part}: {wp_url}{cite_part}"
+                )
+            if google_shopping_url:
+                first_web_ev = next(iter(url_to_ev_id.values()), None)
+                if first_web_ev:
+                    facts.append(
+                        AgentFact(
+                            key="google_shopping_url",
+                            value=google_shopping_url,
+                            unit="url",
+                            evidence_ids=[first_web_ev],
+                        )
+                    )
+                web_lines.append(f"- Google Shopping: {google_shopping_url}")
+            summary = (
+                f"Không có sản phẩm khớp trong danh mục nội bộ; tìm thấy {len(web_products)} "
+                f"gợi ý từ Web / Google cho “{query}”:\n" + "\n".join(web_lines)
+            )
+        else:
+            summary = "Chưa tìm thấy báo giá trong danh mục."
         if self._memory and quote_snapshots:
             preferences = await self._memory.list_memories(ctx, scope="preference")
             saved_skus = {
@@ -668,7 +837,7 @@ class DomainStepExecutor:
                 fallback_used=fallback_used,
             ),
         )
-        return {
+        out: dict[str, Any] = {
             "agent_result": res.model_dump(mode="json"),
             "evidence_by_id": ev_by_id,
             "proposals_by_id": {},
@@ -678,6 +847,11 @@ class DomainStepExecutor:
             "catalog_items": items,
             "quotes": quote_snapshots,
         }
+        if tavily_tool is not None and (web_products or google_shopping_url):
+            out["web_products"] = web_products
+            if google_shopping_url:
+                out["google_shopping_url"] = google_shopping_url
+        return out
 
     async def _run_sales(
         self,

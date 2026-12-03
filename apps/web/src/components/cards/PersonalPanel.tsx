@@ -15,6 +15,19 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+const TASK_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Bản nháp",
+  CONFIRMED: "Đã xác nhận",
+  COMPLETED: "Hoàn thành",
+  CANCELLED: "Đã hủy",
+};
+
+const REMINDER_STATUS_LABELS: Record<string, string> = {
+  SCHEDULED: "Đã lên lịch",
+  SENT: "Đã nhắc",
+  CANCELLED: "Đã hủy",
+};
+
 export function PersonalPanel() {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -54,11 +67,11 @@ export function PersonalPanel() {
   const reminders = remindersQuery.data?.items || [];
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
+    <Card className="overflow-hidden">
+      <CardHeader className="flex-row items-center justify-between bg-elevated/35">
         <CardTitle className="flex items-center gap-2">
           <CalendarCheck2 className="h-4 w-4 text-trust" aria-hidden="true" />
-          Công việc & Nhắc lịch (GMT+7)
+          <span>Công việc &amp; Nhắc lịch</span>
         </CardTitle>
         <Button
           variant="ghost"
@@ -97,18 +110,18 @@ export function PersonalPanel() {
                 return (
                   <li
                     key={task.task_id}
-                    className="rounded-lg border border-subtle bg-elevated/50 p-2.5 space-y-2 text-xs"
+                    className="rounded-xl border border-subtle bg-elevated/45 p-2.5 space-y-2 text-xs"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="font-medium text-primary">
                         {task.title}
                       </span>
                       <Badge variant={isDraft ? "warn" : "pass"}>
-                        {task.status}
+                        {TASK_STATUS_LABELS[task.status] || task.status}
                       </Badge>
                     </div>
                     <div className="text-[11px] text-secondary">
-                      {task.due_at ? `Hạn: ${formatDateTimeVN(task.due_at)}` : "Chưa đặt thời gian"} · v{task.version}
+                      {task.due_at ? `Hạn: ${formatDateTimeVN(task.due_at)}` : "Chưa đặt thời gian"}
                     </div>
                     {isDraft ? (
                       <Button
@@ -145,7 +158,7 @@ export function PersonalPanel() {
             <span>Nhắc lịch cá nhân ({reminders.length})</span>
           </div>
           {reminders.length === 0 ? (
-            <p className="text-xs text-secondary">
+            <p className="text-xs text-secondary leading-relaxed">
               Chỉ tạo lịch nhắc khi bạn đồng ý và chọn thời điểm; thanh toán PAID
               không tự đặt lịch.
             </p>
@@ -154,15 +167,16 @@ export function PersonalPanel() {
               {reminders.map((r) => (
                 <li
                   key={r.reminder_id}
-                  className="rounded-lg border border-subtle bg-elevated/40 p-2.5 text-xs space-y-1"
+                  className="rounded-xl border border-subtle bg-elevated/40 p-2.5 text-xs space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-primary">{r.title}</span>
-                    <Badge variant="pass">{r.status}</Badge>
+                    <Badge variant="pass">
+                      {REMINDER_STATUS_LABELS[r.status] || r.status}
+                    </Badge>
                   </div>
                   <div className="text-[11px] text-secondary">
                     Thời điểm: {formatDateTimeVN(r.remind_at)}
-                    {r.order_ref ? ` · Đơn: ${r.order_ref}` : ""}
                   </div>
                 </li>
               ))}
