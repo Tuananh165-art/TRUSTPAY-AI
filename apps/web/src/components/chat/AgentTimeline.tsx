@@ -50,12 +50,14 @@ export function AgentTimeline({
 }: AgentTimelineProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
-  // Auto-expand when a new run begins, allow user to collapse anytime
+  // Auto-expand while streaming, auto-collapse into compact status bar on completion
   useEffect(() => {
     if (isRunning) {
       setIsExpanded(true);
+    } else if (runStatus === "completed" || runStatus === "failed") {
+      setIsExpanded(false);
     }
-  }, [isRunning]);
+  }, [isRunning, runStatus]);
 
   const activeAgents = new Map<
     TimelineId,

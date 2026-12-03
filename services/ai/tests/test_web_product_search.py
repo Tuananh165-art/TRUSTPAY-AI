@@ -231,10 +231,60 @@ def test_commerce_web_search_route_offline_and_configured(
         ("Tìm webcam Logitech C920", "webcam Logitech C920"),
         ("Tìm màn hình LG 27 inch", "màn hình LG 27 inch"),
         ("Tìm điện thoại iPhone 15", "điện thoại iPhone 15"),
+        ("Tìm tai nghe Sony WH-1000XM5 kèm link mua trên web", "tai nghe Sony WH-1000XM5"),
+        ("Tìm loa Marshall Stanmore III trên Google", "loa Marshall Stanmore III"),
     ],
 )
 def test_extract_product_query_broader_vietnamese_queries(raw: str, expected: str) -> None:
     assert _extract_product_query(raw) == expected
+
+
+def test_extract_vnd_price_hint_prefers_product_price_over_discount() -> None:
+    assert extract_vnd_price_hint("Giảm 200k khi thanh toán · Giá 6.490.000đ chính hãng") == 6_490_000
+    assert extract_vnd_price_hint("Đặt cọc 200k · Tổng giá 5.999.000đ") == 5_999_000
+
+
+def test_deterministic_validator_handles_web_urls_with_numeric_ids_and_model_codes() -> None:
+    ev = {
+        "web:0:123456": {
+            "id": "web:0:123456",
+            "source_type": "web_search",
+            "source_uri": "https://dienthoaigiakho.vn/tai-nghe-sony-wh-1000xm5-1661155709?spid=PK1",
+            "document_version": "web-live",
+            "span": "result=0",
+            "retrieved_at": "2026-12-03T00:00:00Z",
+            "trust_class": "UNTRUSTED_WEB",
+            "title": "Tai nghe Sony WH-1000XM5 Chính hãng",
+            "snippet": "Giá bán 6.490.000đ chính hãng",
+            "stale": False,
+        }
+    }
+    facts = [
+        {
+            "key": "web_price_hint_vnd:0",
+            "value": 6_490_000,
+            "unit": "VND",
+            "evidence_ids": ["web:0:123456"],
+        },
+        {
+            "key": "web_url:0",
+            "value": "https://dienthoaigiakho.vn/tai-nghe-sony-wh-1000xm5-1661155709?spid=PK1",
+            "unit": "url",
+            "evidence_ids": ["web:0:123456"],
+        },
+    ]
+    ans = (
+        "Gợi ý sản phẩm Sony WH-1000XM5 kèm link:\n"
+        "- [Tai nghe Sony WH-1000XM5 Chính hãng](https://dienthoaigiakho.vn/tai-nghe-sony-wh-1000xm5-1661155709?spid=PK1) "
+        "(dienthoaigiakho.vn) · ~6.490.000 VND [web:0:123456]"
+    )
+    res = DeterministicValidator().validate(
+        candidate_answer=ans,
+        evidence_by_id=ev,
+        facts=facts,
+        tenant_id="tenant-a",
+    )
+    assert res.passed is True, res.repair_hint
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,6 @@ import {
 } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import {
-  formatDateTimeVN,
   formatTimeRemaining,
   formatVnd,
 } from "@/lib/format";
@@ -222,7 +221,7 @@ export function ShoppingCards({
               </div>
             ) : null}
 
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               {normalizedItems.map((item) => {
                 const exceedsCap = item.totalVnd > budgetCapVnd;
                 const expiry = item.expiresAt
@@ -283,19 +282,6 @@ export function ShoppingCards({
                           <div>Hiệu lực báo giá: {expiry.label}</div>
                         ) : null}
                       </div>
-
-                      <details className="rounded-lg border border-subtle/70 bg-surface/70 px-2.5 py-1.5 text-[11px]">
-                        <summary className="cursor-pointer font-medium text-secondary hover:text-primary">
-                          Chi tiết xác thực &amp; kiểm toán
-                        </summary>
-                        <div className="mt-1.5 space-y-1 border-t border-subtle/60 pt-1.5 font-mono text-[10px] text-secondary break-all">
-                          <div>Mã báo giá: {item.quoteId}</div>
-                          {item.evidenceId ? <div>Chứng cứ: {item.evidenceId}</div> : null}
-                          {item.expiresAt ? (
-                            <div>Hạn: {formatDateTimeVN(item.expiresAt)}</div>
-                          ) : null}
-                        </div>
-                      </details>
                     </div>
 
                     {created ? (
@@ -374,7 +360,7 @@ export function ShoppingCards({
           </CardHeader>
           <CardContent>
             {webSearchLoading && safeWebProducts.length === 0 ? (
-              <div className="grid gap-3 md:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 {[1, 2, 3].map((idx) => (
                   <div
                     key={idx}
@@ -388,7 +374,7 @@ export function ShoppingCards({
                 <strong>Tìm thêm trên Web/Google</strong> hoặc mở Google Shopping để so sánh giá thị trường.
               </p>
             ) : (
-              <div className="grid gap-3 md:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 {safeWebProducts.map((item) => (
                   <a
                     key={item.safeUrl}

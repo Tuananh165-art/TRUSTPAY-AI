@@ -453,45 +453,84 @@ export function OcrQrUploadModal({
   };
 
   const liveMismatchWarnings = useMemo(() => {
-    const warnings = new Set<string>(result?.mismatch_flags || []);
+    const deduped = new Map<string, string>();
     const editedAmt = amountVndStr.trim()
       ? Number.parseInt(amountVndStr.replace(/[^\d]/g, ""), 10)
       : undefined;
 
-    if (
+    const hasLiveAmountMismatch =
       parsedExpectedAmt !== undefined &&
       editedAmt !== undefined &&
       Number.isFinite(editedAmt) &&
-      editedAmt !== parsedExpectedAmt
-    ) {
-      warnings.add(
-        `Cảnh báo lệch số tiền: Trích xuất ${formatVnd(editedAmt)} khác với số tiền dự kiến ${formatVnd(parsedExpectedAmt)}.`,
-      );
-    }
-
-    if (
-      result?.ocr?.amount_vnd != null &&
-      result?.vietqr?.detected &&
-      result.vietqr.amount_vnd != null &&
-      result.ocr.amount_vnd !== result.vietqr.amount_vnd
-    ) {
-      warnings.add(
-        `Cảnh báo lệch OCR vs VietQR: Hóa đơn ghi ${formatVnd(result.ocr.amount_vnd)} nhưng mã QR ghi ${formatVnd(result.vietqr.amount_vnd)}.`,
-      );
-    }
+      editedAmt !== parsedExpectedAmt;
 
     const expMerchant = expectedMerchantInput.trim();
-    if (expMerchant && merchantName.trim()) {
-      const a = foldVietnamese(expMerchant);
-      const b = foldVietnamese(merchantName);
-      if (!a.includes(b) && !b.includes(a)) {
-        warnings.add(
-          `Cảnh báo lệch merchant: "${merchantName.trim()}" không khớp với "${expMerchant}".`,
-        );
+    const hasLiveMerchantMismatch = Boolean(
+      expMerchant &&
+        merchantName.trim() &&
+        !foldVietnamese(expMerchant).includes(foldVietnamese(merchantName)) &&
+        !foldVietnamese(merchantName).includes(foldVietnamese(expMerchant)),
+    );
+
+    const hasOcrQrAmountMismatch = Boolean(
+      result?.ocr?.amount_vnd != null &&
+        result?.vietqr?.detected &&
+        result.vietqr.amount_vnd != null &&
+        result.ocr.amount_vnd !== result.vietqr.amount_vnd,
+    );
+
+    if (hasLiveAmountMismatch && editedAmt !== undefined && parsedExpectedAmt !== undefined) {
+      deduped.set(
+        "amount",
+        `Lệch số tiền: Trích xuất ${formatVnd(editedAmt)} khác với số tiền dự kiến ${formatVnd(parsedExpectedAmt)}.`,
+      );
+    }
+
+    if (hasOcrQrAmountMismatch && result?.ocr?.amount_vnd != null && result?.vietqr?.amount_vnd != null) {
+      deduped.set(
+        "ocr_qr_amount",
+        `Lệch giữa hóa đơn và VietQR: Hóa đơn ghi ${formatVnd(result.ocr.amount_vnd)} nhưng mã QR ghi ${formatVnd(result.vietqr.amount_vnd)}.`,
+      );
+    }
+
+    if (hasLiveMerchantMismatch) {
+      deduped.set(
+        "merchant",
+        `Lệch đơn vị thụ hưởng: "${merchantName.trim()}" không khớp với "${expMerchant}".`,
+      );
+    }
+
+    for (const rawFlag of result?.mismatch_flags || []) {
+      const cleaned = rawFlag
+        .replace(/^(?:AMOUNT_MISMATCH|MERCHANT_MISMATCH|OCR_QR_AMOUNT_MISMATCH|QR_CRC_INVALID|UNVERIFIED_QR)\s*:\s*/i, "")
+        .replace(/(\d),(\d{3})(?=(?:[.,]\d{3})*\s*(?:₫|đ|VND))/gi, "$1.$2")
+        .trim();
+      if (!cleaned) continue;
+
+      if (/^AMOUNT_MISMATCH\b/i.test(rawFlag) || /lệch.*số tiền|số tiền.*lệch|khác.*số tiền/i.test(cleaned)) {
+        if (!deduped.has("amount")) {
+          deduped.set("amount", `Lệch số tiền: ${cleaned}`);
+        }
+        continue;
+      }
+      if (/^MERCHANT_MISMATCH\b/i.test(rawFlag) || /thụ hưởng|cửa hàng|merchant/i.test(cleaned)) {
+        if (!deduped.has("merchant")) {
+          deduped.set("merchant", `Lệch đơn vị thụ hưởng: ${cleaned}`);
+        }
+        continue;
+      }
+      if (/^OCR_QR_AMOUNT_MISMATCH\b/i.test(rawFlag)) {
+        if (!deduped.has("ocr_qr_amount")) {
+          deduped.set("ocr_qr_amount", cleaned);
+        }
+        continue;
+      }
+      if (!deduped.has(cleaned)) {
+        deduped.set(cleaned, cleaned);
       }
     }
 
-    return Array.from(warnings);
+    return Array.from(deduped.values());
   }, [result, amountVndStr, parsedExpectedAmt, expectedMerchantInput, merchantName]);
 
   const handleConfirmUse = () => {

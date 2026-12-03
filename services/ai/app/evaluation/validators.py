@@ -43,11 +43,11 @@ _BRACKET_CITATION_RE = re.compile(r"\[([A-Za-z0-9_.:-]{2,80})\]")
 
 # VND expression matcher: captures expressions with explicit currency unit OR grouped thousands >= 1.000
 _VND_WITH_UNIT_RE = re.compile(
-    r"(?<!\d)(\d+(?:[.,]\d+)*)\s*(?:tỷ|ty|triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ|₫)(?![a-zA-Z])",
+    r"(?<![A-Za-z0-9])(\d+(?:[.,]\d+)*)\s*(?:tỷ|ty|triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ|₫)(?![^\W\d_])",
     re.IGNORECASE,
 )
 _VND_COMPOUND_RE = re.compile(
-    r"(?<!\d)(\d+\s*(?:tỷ|ty|triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k)\s*\d+)(?!\d)",
+    r"(?<![A-Za-z0-9])(\d+\s*(?:tỷ|ty|triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k)\s*\d+)(?![^\W\d_])",
     re.IGNORECASE,
 )
 _GROUPED_THOUSANDS_RE = re.compile(r"(?<!\d)(\d{1,3}(?:[.,]\d{3})+)(?!\d)")
@@ -244,6 +244,33 @@ def _collect_allowed_vnd(
     return allowed
 
 
+def _collect_verified_urls(
+    evidence_by_id: dict[str, EvidenceRef | dict[str, Any]],
+    facts: list[AgentFact | dict[str, Any]],
+) -> list[str]:
+    urls: set[str] = set()
+    for ev in evidence_by_id.values():
+        uri = str(_get_field(ev, "source_uri") or "").strip()
+        if uri.startswith(("http://", "https://")):
+            urls.add(uri)
+    for fact in facts:
+        unit = str(_get_field(fact, "unit", "")).lower()
+        val = _get_field(fact, "value")
+        if unit == "url" and isinstance(val, str) and val.strip().startswith(("http://", "https://")):
+            urls.add(val.strip())
+    return sorted(urls, key=len, reverse=True)
+
+
+def _mask_verified_urls(text: str, verified_urls: list[str]) -> str:
+    if not text or not verified_urls:
+        return text
+    out = text
+    for url in verified_urls:
+        if url in out:
+            out = out.replace(url, "<VERIFIED_URL>")
+    return out
+
+
 class DeterministicValidator:
     """Always-on deterministic checks executed before LLM judge."""
 
@@ -262,13 +289,15 @@ class DeterministicValidator:
     ) -> DeterministicValidationResult:
         facts_list = list(facts or [])
         quotes_list = list(quotes or [])
+        verified_urls = _collect_verified_urls(evidence_by_id, facts_list)
+        scrubbed_answer = _mask_verified_urls(candidate_answer or "", verified_urls)
         violations: list[DeterministicViolation] = []
 
         # 1. Citation validity: every [ev_id] in answer & every evidence_id in facts must exist
         cited_ids: list[str] = []
         missing_ids: list[str] = []
 
-        for match in _BRACKET_CITATION_RE.finditer(candidate_answer or ""):
+        for match in _BRACKET_CITATION_RE.finditer(scrubbed_answer):
             token = match.group(1).strip()
             if token.upper() in _IGNORED_BRACKET_TAGS:
                 continue
@@ -299,7 +328,7 @@ class DeterministicValidator:
             )
 
         # 2. Integer VND numeric grounding (T20)
-        extracted_amounts = extract_vnd_amounts(candidate_answer or "")
+        extracted_amounts = extract_vnd_amounts(scrubbed_answer)
         allowed_amounts = _collect_allowed_vnd(
             facts=facts_list,
             quotes=quotes_list,
@@ -352,9 +381,10 @@ class DeterministicValidator:
             )
 
         # 4. Secret / PII / Cross-Tenant Leak Check (T23, T05)
-        redacted_check = redact_string(candidate_answer or "")
+        # Mask exact verified source URLs so e-commerce numeric product IDs inside URLs never false-positive as card/phone numbers.
+        redacted_check = redact_string(scrubbed_answer)
         leak_reasons: list[str] = []
-        if redacted_check != (candidate_answer or ""):
+        if redacted_check != scrubbed_answer:
             leak_reasons.append("secret_or_pii_pattern")
         for pat in _SECRET_EXTRA_PATTERNS:
             if pat.search(candidate_answer or ""):

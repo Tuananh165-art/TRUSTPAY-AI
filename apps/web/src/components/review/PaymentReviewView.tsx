@@ -556,7 +556,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </Badge>
               </div>
               <CardDescription>
-                Tạo lúc {formatDateTimeVN(proposal.created_at)} · Phiên bản {proposal.version}
+                Tạo lúc {formatDateTimeVN(proposal.created_at)}
               </CardDescription>
             </CardHeader>
 
@@ -671,7 +671,9 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-medium text-primary">
-                            {ev.title || "Quy tắc kiểm soát Guardian"}
+                            {ev.title && !ev.title.toLowerCase().includes("mock agentpay")
+                              ? ev.title
+                              : "Kiểm tra ngân sách & hạn mức Guardian"}
                           </span>
                           <Badge variant={tMeta.tone}>{tMeta.label}</Badge>
                         </div>
@@ -684,60 +686,32 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 </div>
               ) : null}
 
-              {/* Collapsible Cryptographic & Audit Verification Details */}
+              {/* Collapsible Business Audit Summary (No raw hashes/internal code IDs) */}
               <details className="rounded-xl border border-subtle bg-elevated/40 px-3.5 py-2.5">
                 <summary className="flex cursor-pointer items-center justify-between font-medium text-primary hover:text-trust">
                   <span>Chi tiết xác thực &amp; kiểm toán</span>
                   <ChevronDown className="h-4 w-4 text-secondary" aria-hidden="true" />
                 </summary>
-                <div className="mt-3 space-y-1.5 border-t border-subtle pt-2.5 font-mono text-[11px] text-secondary break-all">
+                <div className="mt-3 space-y-1.5 border-t border-subtle pt-2.5 text-[11px] text-secondary break-words">
                   <div>
-                    <span className="text-primary font-semibold">canonical_terms_hash:</span>{" "}
-                    {proposal.canonical_terms_hash}
+                    <span className="text-primary font-semibold">Trạng thái điều khoản:</span>{" "}
+                    Đã khóa toàn vẹn &amp; bảo vệ bởi Guardian
                   </div>
                   <div>
-                    <span className="text-primary font-semibold">proposal_id:</span>{" "}
-                    {proposal.proposal_id} (v{proposal.version})
+                    <span className="text-primary font-semibold">Mã đơn hàng:</span>{" "}
+                    <span className="font-mono">{proposal.order_ref.toUpperCase()}</span>
                   </div>
                   <div>
-                    <span className="text-primary font-semibold">order_ref:</span>{" "}
-                    {proposal.order_ref}
+                    <span className="text-primary font-semibold">Chính sách bảo vệ:</span>{" "}
+                    Kiểm soát ngân sách &amp; trần mỗi giao dịch tự động ({guardianMode === "MOCK_GUARDIAN_FIXTURE" ? "Guardian mô phỏng" : "Guardian"})
                   </div>
                   <div>
-                    <span className="text-primary font-semibold">quote_ref:</span>{" "}
-                    {proposal.quote_ref} (v{proposal.quote_version})
+                    <span className="text-primary font-semibold">Tạo lúc:</span>{" "}
+                    {formatDateTimeVN(proposal.created_at)}
                   </div>
-                  {authorizationId ? (
-                    <div>
-                      <span className="text-primary font-semibold">authorization_id:</span>{" "}
-                      {authorizationId}
-                    </div>
-                  ) : null}
-                  {paymentStatus?.payment_id ? (
-                    <div>
-                      <span className="text-primary font-semibold">payment_id:</span>{" "}
-                      {paymentStatus.payment_id}
-                    </div>
-                  ) : null}
-                  <div>
-                    <span className="text-primary font-semibold">policy_version:</span>{" "}
-                    {decision.policy_version} ({guardianMode})
-                  </div>
-                  {proposal.source_evidence_ids.length > 0 ? (
-                    <div>
-                      <span className="text-primary font-semibold">source_evidence_ids:</span>{" "}
-                      {proposal.source_evidence_ids.join(", ")}
-                    </div>
-                  ) : null}
-                  {decision.evidence_refs.map((ev) => (
-                    <div key={`audit-${ev.id}`}>
-                      <span className="text-primary font-semibold">source_uri ({ev.id}):</span>{" "}
-                      {ev.source_uri} · v{ev.document_version} · {ev.span}
-                    </div>
-                  ))}
-                  <div className="pt-1 font-sans">
+                  <div className="pt-1">
                     <Link href="/audit" className="text-trust font-medium hover:underline">
-                      Xem toàn bộ nhật ký tại Guardian Audit →
+                      Xem lịch sử kiểm toán tại Guardian Audit →
                     </Link>
                   </div>
                 </div>

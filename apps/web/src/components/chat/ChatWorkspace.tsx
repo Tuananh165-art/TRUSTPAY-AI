@@ -74,11 +74,40 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
+interface RunArtifacts {
+  events: SseEvent[];
+  runState: ChatRunState | null;
+  quotes: QuoteSnapshot[];
+  fallbackProducts: CatalogProduct[];
+  webProducts: WebProductResult[];
+  googleShoppingUrl: string | null;
+  webSearchLoading: boolean;
+  searchQuery: string;
+  proposals: PaymentProposal[];
+}
+
+function emptyRunArtifacts(searchQuery = ""): RunArtifacts {
+  return {
+    events: [],
+    runState: null,
+    quotes: [],
+    fallbackProducts: [],
+    webProducts: [],
+    googleShoppingUrl: null,
+    webSearchLoading: false,
+    searchQuery,
+    proposals: [],
+  };
+}
+
 interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
   degraded?: boolean;
+  runId?: string;
+  transferBill?: { title: string; recipients: TransferRecipient[] } | null;
+  qrLink?: { url: string; title?: string } | null;
 }
 
 const QUICK_CHIPS = [
@@ -194,28 +223,13 @@ export function ChatWorkspace() {
   const [pendingMediaIds, setPendingMediaIds] = useState<string[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [events, setEvents] = useState<SseEvent[]>([]);
-  const [runState, setRunState] = useState<ChatRunState | null>(null);
-  const [quotes, setQuotes] = useState<QuoteSnapshot[]>([]);
-  const [fallbackProducts, setFallbackProducts] = useState<CatalogProduct[]>([]);
-  const [webProducts, setWebProducts] = useState<WebProductResult[]>([]);
-  const [googleShoppingUrl, setGoogleShoppingUrl] = useState<string | null>(null);
-  const [webSearchLoading, setWebSearchLoading] = useState(false);
-  const [proposals, setProposals] = useState<PaymentProposal[]>([]);
+  const [runArtifacts, setRunArtifacts] = useState<Record<string, RunArtifacts>>({});
   const [clarifyAnswer, setClarifyAnswer] = useState("");
   const [isRunning, setIsRunning] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
-  const [activeTransferBill, setActiveTransferBill] = useState<{
-    title: string;
-    recipients: TransferRecipient[];
-  } | null>(null);
-  const [detectedQrLink, setDetectedQrLink] = useState<{
-    url: string;
-    title?: string;
-  } | null>(null);
   const [mobilePanelTab, setMobilePanelTab] = useState<
     "finance" | "personal" | "sales"
   >("finance");
@@ -224,6 +238,16 @@ export function ChatWorkspace() {
   const lastQueryRef = useRef<string>("");
   const voiceRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceSessionStartTextRef = useRef<string>("");
+
+  const updateRunArtifacts = (
+    runId: string,
+    updater: (current: RunArtifacts) => RunArtifacts,
+  ) => {
+    setRunArtifacts((prev) => {
+      const current = prev[runId] ?? emptyRunArtifacts(lastQueryRef.current);
+      return { ...prev, [runId]: updater(current) };
+    });
+  };
 
   const stopVoiceListening = () => {
     if (voiceRecognitionRef.current) {
@@ -313,75 +337,94 @@ export function ChatWorkspace() {
     setThreadId(null);
     setTurns([]);
     setActiveRunId(null);
-    setEvents([]);
-    setRunState(null);
-    setQuotes([]);
-    setFallbackProducts([]);
-    setWebProducts([]);
-    setGoogleShoppingUrl(null);
-    setWebSearchLoading(false);
-    setProposals([]);
+    setRunArtifacts({});
     setPendingMediaIds([]);
     setClarifyAnswer("");
     setIsRunning(false);
     setErrorBanner(null);
-    setActiveTransferBill(null);
-    setDetectedQrLink(null);
   }, [user?.user_id, user?.tenant_id]);
 
-  const fetchWebProductsForQuery = (authToken: string, q: string) => {
+  const fetchWebProductsForQuery = (
+    authToken: string,
+    q: string,
+    runId: string,
+  ) => {
     const trimmed = q.trim();
     if (!trimmed) return;
-    setWebSearchLoading(true);
+    updateRunArtifacts(runId, (cur) => ({ ...cur, webSearchLoading: true }));
     void searchWebProducts(authToken, trimmed)
       .then((res) => {
-        if (Array.isArray(res.items) && res.items.length > 0) {
-          const normalized = normalizeWebProducts(res.items);
-          setWebProducts((prev) => mergeWebProducts(prev, normalized));
-        }
-        if (res.google_shopping_url) {
-          setGoogleShoppingUrl(res.google_shopping_url);
-        }
+        updateRunArtifacts(runId, (cur) => ({
+          ...cur,
+          webProducts:
+            Array.isArray(res.items) && res.items.length > 0
+              ? mergeWebProducts(cur.webProducts, normalizeWebProducts(res.items))
+              : cur.webProducts,
+          googleShoppingUrl: res.google_shopping_url || cur.googleShoppingUrl,
+        }));
       })
       .catch(() => {
         // Fallback Google Shopping URL remains available if web-search is disabled/offline.
       })
       .finally(() => {
-        setWebSearchLoading(false);
+        updateRunArtifacts(runId, (cur) => ({ ...cur, webSearchLoading: false }));
       });
   };
 
-  const startStreamForRun = (runId: string, authToken: string) => {
+  const startStreamForRun = (
+    runId: string,
+    authToken: string,
+    queryForRun?: string,
+  ) => {
     unsubRef.current?.();
+    const runQuery = (queryForRun ?? lastQueryRef.current).trim();
+    updateRunArtifacts(runId, (cur) => ({
+      ...cur,
+      searchQuery: cur.searchQuery || runQuery,
+    }));
+
     const unsub = subscribeRunEvents(
       runId,
       authToken,
       (ev) => {
-        setEvents((prev) => [...prev, ev]);
-        if (ev.payload && Array.isArray(ev.payload.quotes)) {
-          setQuotes(ev.payload.quotes as QuoteSnapshot[]);
-        }
-        if (ev.payload && Array.isArray(ev.payload.web_products)) {
-          const incomingWeb = normalizeWebProducts(ev.payload.web_products);
-          if (incomingWeb.length > 0) {
-            setWebProducts((prev) => mergeWebProducts(prev, incomingWeb));
+        updateRunArtifacts(runId, (cur) => {
+          const nextEvents = [...cur.events, ev];
+          let nextQuotes = cur.quotes;
+          if (ev.payload && Array.isArray(ev.payload.quotes)) {
+            nextQuotes = ev.payload.quotes as QuoteSnapshot[];
           }
-        }
-        if (
-          ev.payload &&
-          typeof ev.payload.google_shopping_url === "string" &&
-          ev.payload.google_shopping_url
-        ) {
-          setGoogleShoppingUrl(ev.payload.google_shopping_url);
-        }
-        if (ev.payload && ev.payload.proposal) {
-          const prop = ev.payload.proposal as PaymentProposal;
-          setProposals((prev) =>
-            prev.some((p) => p.proposal_id === prop.proposal_id)
-              ? prev
-              : [prop, ...prev],
-          );
-        }
+          let nextWeb = cur.webProducts;
+          if (ev.payload && Array.isArray(ev.payload.web_products)) {
+            const incomingWeb = normalizeWebProducts(ev.payload.web_products);
+            if (incomingWeb.length > 0) {
+              nextWeb = mergeWebProducts(cur.webProducts, incomingWeb);
+            }
+          }
+          let nextGoogleUrl = cur.googleShoppingUrl;
+          if (
+            ev.payload &&
+            typeof ev.payload.google_shopping_url === "string" &&
+            ev.payload.google_shopping_url
+          ) {
+            nextGoogleUrl = ev.payload.google_shopping_url;
+          }
+          let nextProposals = cur.proposals;
+          if (ev.payload && ev.payload.proposal) {
+            const prop = ev.payload.proposal as PaymentProposal;
+            if (!cur.proposals.some((p) => p.proposal_id === prop.proposal_id)) {
+              nextProposals = [prop, ...cur.proposals];
+            }
+          }
+          return {
+            ...cur,
+            events: nextEvents,
+            quotes: nextQuotes,
+            webProducts: nextWeb,
+            googleShoppingUrl: nextGoogleUrl,
+            proposals: nextProposals,
+          };
+        });
+
         if (ev.event_type === "run.completed" && ev.payload?.final_answer_vi) {
           const ans = ev.payload.final_answer_vi as string;
           setTurns((prev) => {
@@ -392,6 +435,7 @@ export function ChatWorkspace() {
               {
                 id: turnId,
                 role: "assistant",
+                runId: ev.run_id,
                 content: ans,
                 degraded: Boolean(ev.payload?.degraded),
               },
@@ -411,6 +455,7 @@ export function ChatWorkspace() {
               {
                 id: turnId,
                 role: "assistant",
+                runId: ev.run_id,
                 content: q,
               },
             ];
@@ -423,11 +468,29 @@ export function ChatWorkspace() {
       },
       {
         onSnapshotFallback: (state) => {
-          setRunState(state);
           setThreadId(state.thread_id);
-          if (state.proposals?.length > 0) {
-            setProposals(state.proposals);
-          }
+          const citationWeb = extractWebProductsFromCitations([
+            ...(state.citations || []),
+            ...state.agent_results.flatMap((r) => r.evidence || []),
+          ]);
+          updateRunArtifacts(state.run_id, (cur) => {
+            const mergedProps = [...cur.proposals];
+            for (const p of state.proposals || []) {
+              if (!mergedProps.some((x) => x.proposal_id === p.proposal_id)) {
+                mergedProps.push(p);
+              }
+            }
+            return {
+              ...cur,
+              runState: state,
+              proposals: mergedProps,
+              webProducts:
+                citationWeb.length > 0
+                  ? mergeWebProducts(cur.webProducts, citationWeb)
+                  : cur.webProducts,
+            };
+          });
+
           const assistantContent =
             state.final_answer_vi ||
             (state.status === "waiting_clarification" ? state.clarification_prompt : null);
@@ -440,6 +503,7 @@ export function ChatWorkspace() {
                 {
                   id: turnId,
                   role: "assistant",
+                  runId: state.run_id,
                   content: assistantContent,
                   degraded: Boolean(state.degraded),
                 },
@@ -447,33 +511,31 @@ export function ChatWorkspace() {
             });
           }
 
-          const citationWeb = extractWebProductsFromCitations([
-            ...(state.citations || []),
-            ...state.agent_results.flatMap((r) => r.evidence || []),
-          ]);
-          if (citationWeb.length > 0) {
-            setWebProducts((prev) => mergeWebProducts(prev, citationWeb));
-          }
-
           const ranShopping = state.agent_results.some(
             (r) => r.agent_id === "shopping",
           );
           if (ranShopping && authToken) {
-            const q = lastQueryRef.current.trim() || undefined;
+            const q = (runQuery || lastQueryRef.current).trim() || undefined;
             void getCatalogProducts(authToken, { q, limit: 3 })
               .then((res) => {
                 if (res.items.length > 0 || !q) {
-                  setFallbackProducts(res.items);
+                  updateRunArtifacts(state.run_id, (cur) => ({
+                    ...cur,
+                    fallbackProducts: res.items,
+                  }));
                 } else {
-                  return getCatalogProducts(authToken, { limit: 3 }).then(
-                    (all) => setFallbackProducts(all.items),
+                  return getCatalogProducts(authToken, { limit: 3 }).then((all) =>
+                    updateRunArtifacts(state.run_id, (cur) => ({
+                      ...cur,
+                      fallbackProducts: all.items,
+                    })),
                   );
                 }
               })
               .catch(() => {});
 
             if (q) {
-              fetchWebProductsForQuery(authToken, q);
+              fetchWebProductsForQuery(authToken, q, state.run_id);
             }
           }
         },
@@ -491,11 +553,14 @@ export function ChatWorkspace() {
     };
   };
 
-  const handleConfirmTransfer = (recipients: TransferRecipient[], totalVnd: number) => {
-    setActiveTransferBill(null);
+  const handleConfirmTransfer = (
+    turnId: string,
+    recipients: TransferRecipient[],
+    totalVnd: number,
+  ) => {
     const names = recipients.map((r) => `${r.name} (${formatVnd(r.amount)})`).join(", ");
     setTurns((prev) => [
-      ...prev,
+      ...prev.map((t) => (t.id === turnId ? { ...t, transferBill: null } : t)),
       {
         id: `transfer-preview-${Date.now()}`,
         role: "assistant",
@@ -504,10 +569,9 @@ export function ChatWorkspace() {
     ]);
   };
 
-  const handleCancelTransfer = () => {
-    setActiveTransferBill(null);
+  const handleCancelTransfer = (turnId: string) => {
     setTurns((prev) => [
-      ...prev,
+      ...prev.map((t) => (t.id === turnId ? { ...t, transferBill: null } : t)),
       {
         id: `transfer-cancel-${Date.now()}`,
         role: "assistant",
@@ -524,29 +588,21 @@ export function ChatWorkspace() {
     lastQueryRef.current = message;
     setErrorBanner(null);
     setIsRunning(true);
-    setEvents([]);
-    setRunState(null);
-    setQuotes([]);
-    setFallbackProducts([]);
-    setWebProducts([]);
-    setGoogleShoppingUrl(null);
 
     const parsedBill = parseTransferCommand(message);
-    if (parsedBill) {
-      setActiveTransferBill(parsedBill);
-      setDetectedQrLink(null);
-    }
 
     setTurns((prev) => {
-      const nextTurns = [
+      const nextTurns: ChatTurn[] = [
         ...prev,
-        { id: `user-${Date.now()}`, role: "user" as const, content: message },
+        { id: `user-${Date.now()}`, role: "user", content: message },
       ];
       if (parsedBill) {
         nextTurns.push({
           id: `assistant-transfer-intent-${Date.now()}`,
-          role: "assistant" as const,
-          content: "Tôi đã chuẩn bị bản xem trước chuyển tiền. Bạn có thể rà soát người nhận và số tiền trong thẻ bên dưới.",
+          role: "assistant",
+          content:
+            "Tôi đã chuẩn bị bản xem trước chuyển tiền. Bạn có thể rà soát người nhận và số tiền ngay bên dưới.",
+          transferBill: parsedBill,
         });
       }
       return nextTurns;
@@ -565,7 +621,8 @@ export function ChatWorkspace() {
       setPendingMediaIds([]);
       setActiveRunId(handle.run_id);
       setThreadId(handle.thread_id);
-      startStreamForRun(handle.run_id, token);
+      updateRunArtifacts(handle.run_id, () => emptyRunArtifacts(message));
+      startStreamForRun(handle.run_id, token, message);
     } catch (err) {
       setIsRunning(false);
       if (err instanceof ApiClientError) {
@@ -602,27 +659,16 @@ export function ChatWorkspace() {
     }
   };
 
-  const citations = useMemo<EvidenceRef[]>(() => {
-    if (runState?.citations?.length) return runState.citations;
-    const fromAgents = runState?.agent_results.flatMap((r) => r.evidence) || [];
-    const unique = new Map<string, EvidenceRef>();
-    for (const ev of fromAgents) unique.set(ev.id, ev);
-    return Array.from(unique.values());
-  }, [runState]);
-
-  const mergedWebProducts = useMemo<WebProductResult[]>(() => {
-    const fromCitations = extractWebProductsFromCitations(citations);
-    return mergeWebProducts(webProducts, fromCitations);
-  }, [webProducts, citations]);
-
-  const clarificationPrompt = useMemo(() => {
-    if (runState?.status === "waiting_clarification") {
+  const activeArtifacts = activeRunId ? runArtifacts[activeRunId] : undefined;
+  const activeClarificationPrompt = useMemo(() => {
+    if (!activeArtifacts) return null;
+    if (activeArtifacts.runState?.status === "waiting_clarification") {
       return (
-        runState.clarification_prompt ||
+        activeArtifacts.runState.clarification_prompt ||
         "Vui lòng bổ sung thông tin còn thiếu để tiếp tục."
       );
     }
-    const clarifyEv = events.find(
+    const clarifyEv = activeArtifacts.events.find(
       (ev) => ev.event_type === "clarification.required",
     );
     if (clarifyEv) {
@@ -632,7 +678,8 @@ export function ChatWorkspace() {
       if (typeof q === "string" && q.trim()) return q;
     }
     return null;
-  }, [runState, events]);
+  }, [activeArtifacts]);
+  const clarificationPrompt = activeClarificationPrompt;
 
   if (!isAuthenticated || !user) {
     return (
@@ -751,41 +798,192 @@ export function ChatWorkspace() {
                   </div>
                 </div>
               ) : (
-                turns.map((turn) => (
-                  <div
-                    key={turn.id}
-                    className={[
-                      "flex gap-2.5 items-start",
-                      turn.role === "user" ? "justify-end" : "justify-start",
-                    ].join(" ")}
-                  >
-                    {turn.role === "assistant" ? (
+                <>
+                  {turns.map((turn) => {
+                    const art = turn.runId ? runArtifacts[turn.runId] : undefined;
+                    const turnCitations: EvidenceRef[] = art
+                      ? (() => {
+                          if (art.runState?.citations?.length) return art.runState.citations;
+                          const fromAgents = art.runState?.agent_results.flatMap((r) => r.evidence) || [];
+                          const unique = new Map<string, EvidenceRef>();
+                          for (const ev of fromAgents) unique.set(ev.id, ev);
+                          return Array.from(unique.values());
+                        })()
+                      : [];
+                    const turnWebProducts = art
+                      ? mergeWebProducts(
+                          art.webProducts,
+                          extractWebProductsFromCitations(turnCitations),
+                        )
+                      : [];
+                    const hasShoppingBlock = Boolean(
+                      art &&
+                        (art.quotes.length > 0 ||
+                          art.fallbackProducts.length > 0 ||
+                          turnWebProducts.length > 0 ||
+                          Boolean(art.googleShoppingUrl) ||
+                          art.webSearchLoading),
+                    );
+                    const isActiveStreamingTurn = Boolean(
+                      isRunning && activeRunId && turn.runId === activeRunId,
+                    );
+
+                    return (
+                      <div
+                        key={turn.id}
+                        className={[
+                          "flex gap-2.5 items-start",
+                          turn.role === "user" ? "justify-end" : "justify-start",
+                        ].join(" ")}
+                      >
+                        {turn.role === "assistant" ? (
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-trust/15 text-trust border border-trust/25 text-xs mt-0.5">
+                            <Bot className="h-4 w-4" aria-hidden="true" />
+                          </div>
+                        ) : null}
+                        <div
+                          className={[
+                            "min-w-0 px-3.5 py-3 text-sm leading-relaxed sm:px-4 space-y-3",
+                            turn.role === "user"
+                              ? "max-w-[90%] rounded-2xl rounded-tr-sm bg-trust text-trust-fg shadow-xs"
+                              : "flex-1 rounded-2xl rounded-tl-sm border border-subtle bg-surface text-primary shadow-xs",
+                          ].join(" ")}
+                        >
+                          {turn.degraded ? (
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-status-warn">
+                              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Một phần kết quả đang sử dụng dữ liệu dự phòng.</span>
+                            </div>
+                          ) : null}
+                          {turn.role === "assistant" ? (
+                            <AssistantMessage content={turn.content} />
+                          ) : (
+                            <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.content}</div>
+                          )}
+
+                          {/* In-Bot Payment Proposals */}
+                          {turn.role === "assistant" && art?.proposals.length ? (
+                            <div className="space-y-2.5 pt-1">
+                              {art.proposals.map((prop) => (
+                                <PaymentProposalCard key={prop.proposal_id} proposal={prop} />
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {/* In-Bot Shopping & Live Web/Google Product Cards */}
+                          {turn.role === "assistant" && hasShoppingBlock && art ? (
+                            <div className="pt-1">
+                              <ShoppingCards
+                                quotes={art.quotes}
+                                products={art.fallbackProducts}
+                                webProducts={turnWebProducts}
+                                googleShoppingUrl={art.googleShoppingUrl}
+                                webSearchLoading={art.webSearchLoading}
+                                searchQuery={art.searchQuery}
+                                onSearchWebMore={
+                                  token && art.searchQuery.trim() && turn.runId
+                                    ? () =>
+                                        fetchWebProductsForQuery(
+                                          token,
+                                          art.searchQuery,
+                                          turn.runId!,
+                                        )
+                                    : undefined
+                                }
+                                onProposalCreated={
+                                  turn.runId
+                                    ? (prop) =>
+                                        updateRunArtifacts(turn.runId!, (cur) =>
+                                          cur.proposals.some((p) => p.proposal_id === prop.proposal_id)
+                                            ? cur
+                                            : { ...cur, proposals: [prop, ...cur.proposals] },
+                                        )
+                                    : undefined
+                                }
+                              />
+                            </div>
+                          ) : null}
+
+                          {/* In-Bot QR Link Card */}
+                          {turn.role === "assistant" && turn.qrLink ? (
+                            <div className="pt-1">
+                              <QrLinkCard
+                                url={turn.qrLink.url}
+                                title={turn.qrLink.title}
+                                onDismiss={() =>
+                                  setTurns((prev) =>
+                                    prev.map((t) =>
+                                      t.id === turn.id ? { ...t, qrLink: null } : t,
+                                    ),
+                                  )
+                                }
+                              />
+                            </div>
+                          ) : null}
+
+                          {/* In-Bot Transfer Bill Card */}
+                          {turn.role === "assistant" && turn.transferBill ? (
+                            <div className="pt-1">
+                              <TransferBillCard
+                                title={turn.transferBill.title}
+                                initialRecipients={turn.transferBill.recipients}
+                                sourceAccountName={user?.label}
+                                onConfirm={(recipients, totalVnd) =>
+                                  handleConfirmTransfer(turn.id, recipients, totalVnd)
+                                }
+                                onCancel={() => handleCancelTransfer(turn.id)}
+                              />
+                            </div>
+                          ) : null}
+
+                          {/* Compact In-Bot Execution Status & Grounded Citations */}
+                          {turn.role === "assistant" && art ? (
+                            <div className="space-y-2 pt-1">
+                              <AgentTimeline
+                                events={art.events}
+                                agentResults={art.runState?.agent_results || []}
+                                isRunning={isActiveStreamingTurn}
+                                runStatus={art.runState?.status}
+                                evaluation={art.runState?.evaluation}
+                              />
+                              <CitationList citations={turnCitations} />
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Live streaming bot bubble shown while waiting for final answer */}
+                  {isRunning &&
+                  activeRunId &&
+                  !turns.some((t) => t.runId === activeRunId) ? (
+                    <div className="flex gap-2.5 items-start justify-start">
                       <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-trust/15 text-trust border border-trust/25 text-xs mt-0.5">
                         <Bot className="h-4 w-4" aria-hidden="true" />
                       </div>
-                    ) : null}
-                    <div
-                      className={[
-                        "min-w-0 px-3.5 py-3 text-sm leading-relaxed sm:px-4",
-                        turn.role === "user"
-                          ? "max-w-[90%] rounded-2xl rounded-tr-sm bg-trust text-trust-fg shadow-xs"
-                          : "flex-1 rounded-2xl rounded-tl-sm border border-subtle bg-surface text-primary shadow-xs",
-                      ].join(" ")}
-                    >
-                      {turn.degraded ? (
-                        <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-status-warn">
-                          <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Một phần kết quả đang sử dụng dữ liệu dự phòng.</span>
-                        </div>
-                      ) : null}
-                      {turn.role === "assistant" ? (
-                        <AssistantMessage content={turn.content} />
-                      ) : (
-                        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.content}</div>
-                      )}
+                      <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-subtle bg-surface px-3.5 py-3 text-sm text-primary shadow-xs sm:px-4 space-y-2.5">
+                        <AgentTimeline
+                          events={activeArtifacts?.events || []}
+                          agentResults={activeArtifacts?.runState?.agent_results || []}
+                          isRunning={true}
+                          runStatus={activeArtifacts?.runState?.status}
+                          evaluation={activeArtifacts?.runState?.evaluation}
+                        />
+                        {activeArtifacts?.quotes.length ? (
+                          <ShoppingCards
+                            quotes={activeArtifacts.quotes}
+                            products={activeArtifacts.fallbackProducts}
+                            webProducts={activeArtifacts.webProducts}
+                            googleShoppingUrl={activeArtifacts.googleShoppingUrl}
+                            webSearchLoading={activeArtifacts.webSearchLoading}
+                            searchQuery={activeArtifacts.searchQuery}
+                          />
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  ) : null}
+                </>
               )}
             </div>
 
@@ -904,71 +1102,6 @@ export function ChatWorkspace() {
             </form>
           </CardContent>
         </Card>
-
-        {/* QR Web Link Card */}
-        {detectedQrLink && (
-          <QrLinkCard
-            url={detectedQrLink.url}
-            title={detectedQrLink.title}
-            onDismiss={() => setDetectedQrLink(null)}
-          />
-        )}
-
-        {/* Interactive Transfer Bill (Fintech Bill MoMo/ZaloPay Style) */}
-        {activeTransferBill && (
-          <TransferBillCard
-            title={activeTransferBill.title}
-            initialRecipients={activeTransferBill.recipients}
-            sourceAccountName={user?.label}
-            onConfirm={handleConfirmTransfer}
-            onCancel={handleCancelTransfer}
-          />
-        )}
-
-        {/* Live 5-Agent SSE Timeline */}
-        <AgentTimeline
-          events={events}
-          agentResults={runState?.agent_results || []}
-          isRunning={isRunning}
-          runStatus={runState?.status}
-          evaluation={runState?.evaluation}
-        />
-
-        {/* Contextual Payment Proposals */}
-        {proposals.map((prop) => (
-          <PaymentProposalCard key={prop.proposal_id} proposal={prop} />
-        ))}
-
-        {/* Contextual Shopping Cards */}
-        {(quotes.length > 0 ||
-          fallbackProducts.length > 0 ||
-          mergedWebProducts.length > 0 ||
-          Boolean(googleShoppingUrl) ||
-          webSearchLoading) && (
-          <ShoppingCards
-            quotes={quotes}
-            products={fallbackProducts}
-            webProducts={mergedWebProducts}
-            googleShoppingUrl={googleShoppingUrl}
-            webSearchLoading={webSearchLoading}
-            searchQuery={lastQueryRef.current}
-            onSearchWebMore={
-              token && lastQueryRef.current.trim()
-                ? () => fetchWebProductsForQuery(token, lastQueryRef.current)
-                : undefined
-            }
-            onProposalCreated={(prop) =>
-              setProposals((prev) =>
-                prev.some((p) => p.proposal_id === prop.proposal_id)
-                  ? prev
-                  : [prop, ...prev],
-              )
-            }
-          />
-        )}
-
-        {/* Grounded Citations */}
-        <CitationList citations={citations} />
       </section>
 
       {/* Domain Panels Column (Desktop right column / Mobile tabbed) */}
@@ -1021,27 +1154,26 @@ export function ChatWorkspace() {
           const mediaId =
             typeof data.media_id === "string" ? data.media_id : undefined;
 
-          // Case 1: Web URL Link QR -> Do not open payment bill, return link card
+          // Case 1: Web URL Link QR -> Render QrLinkCard inside the bot bubble
           if (qrType === "url" && url) {
-            setDetectedQrLink({ url, title: "Liên kết Web từ mã QR" });
-            setActiveTransferBill(null);
             setTurns((prev) => [
               ...prev,
               {
                 id: `qr-url-${Date.now()}`,
                 role: "assistant",
-                content: "Tôi đã nhận diện mã QR là một URL chưa được xác minh. URL chỉ hiển thị để xem xét; hệ thống không tự mở, tra cứu hoặc dùng URL để thanh toán.",
+                content:
+                  "Tôi đã nhận diện mã QR là một URL chưa được xác minh. URL chỉ hiển thị để xem xét; hệ thống không tự mở, tra cứu hoặc dùng URL để thanh toán.",
+                qrLink: { url, title: "Liên kết Web từ mã QR" },
               },
             ]);
           }
-          // Case 2: Bank QR / VietQR / Invoice -> Auto switch to Transfer Bill (MoMo/ZaloPay style)
+          // Case 2: Bank QR / VietQR / Invoice -> Render TransferBillCard inside the bot bubble
           else if (
             qrType === "vietqr" ||
             qrType === "invoice" ||
             data.amount_vnd ||
             data.merchant_name
           ) {
-            setDetectedQrLink(null);
             const merchantName =
               (data.merchant_name as string) || "Người thụ hưởng VietQR";
             const amt =
@@ -1050,26 +1182,25 @@ export function ChatWorkspace() {
                 : 50000;
             const orderRef = (data.order_ref as string) || "Thanh toán VietQR";
 
-            setActiveTransferBill({
-              title: "HÓA ĐƠN THANH TOÁN VIETQR (EMVCO)",
-              recipients: [
-                {
-                  id: `rec-qr-${Date.now()}`,
-                  name: merchantName,
-                  bank: "Vietcombank (970436)",
-                  account: "1012345678",
-                  amount: amt,
-                  note: `Thanh toán ${orderRef}`,
-                },
-              ],
-            });
-
             setTurns((prev) => [
               ...prev,
               {
                 id: `qr-bank-${Date.now()}`,
                 role: "assistant",
-                content: `Hệ thống đã nhận diện mã VietQR / Hóa đơn ngân hàng hợp lệ. Đã tự động chuyển sang giao diện Hóa đơn thanh toán (Bill MoMo/ZaloPay style) với số tiền ${formatVnd(amt)} cho "${merchantName}". Bạn có thể xem lại, chỉnh sửa hoặc xác nhận thanh toán.`,
+                content: `Hệ thống đã nhận diện mã VietQR / Hóa đơn hợp lệ với số tiền ${formatVnd(amt)} cho "${merchantName}". Bạn có thể xem lại, chỉnh sửa hoặc xác nhận ngay bên dưới.`,
+                transferBill: {
+                  title: "HÓA ĐƠN THANH TOÁN VIETQR (EMVCO)",
+                  recipients: [
+                    {
+                      id: `rec-qr-${Date.now()}`,
+                      name: merchantName,
+                      bank: "Vietcombank (970436)",
+                      account: "1012345678",
+                      amount: amt,
+                      note: `Thanh toán ${orderRef}`,
+                    },
+                  ],
+                },
               },
             ]);
           } else {

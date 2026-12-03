@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { ArrowRight, ChevronDown, FileCheck2, ShieldCheck } from "lucide-react";
+import { ArrowRight, FileCheck2, ShieldCheck } from "lucide-react";
 import type { PaymentProposal } from "@trustpay/contracts";
 import {
   formatDateTimeVN,
@@ -89,22 +89,9 @@ export function PaymentProposalCard({
           </Link>
         </div>
 
-        <details className="rounded-lg border border-subtle/80 bg-elevated/40 px-3 py-2">
-          <summary className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-secondary hover:text-primary">
-            <span>Chi tiết xác thực &amp; kiểm toán</span>
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-          </summary>
-          <div className="mt-2 space-y-1 border-t border-subtle/70 pt-2 font-mono text-[11px] text-secondary break-all">
-            <div>proposal_id: {proposal.proposal_id}</div>
-            <div>order_ref: {proposal.order_ref}</div>
-            <div>
-              quote_ref: {proposal.quote_ref} (v{proposal.quote_version})
-            </div>
-            <div>version: v{proposal.version}</div>
-            <div>canonical_terms_hash: {proposal.canonical_terms_hash}</div>
-            <div>Tạo lúc: {formatDateTimeVN(proposal.created_at)}</div>
-          </div>
-        </details>
+        <div className="text-[11px] text-secondary">
+          Tạo lúc: {formatDateTimeVN(proposal.created_at)}
+        </div>
       </CardContent>
     </Card>
   );

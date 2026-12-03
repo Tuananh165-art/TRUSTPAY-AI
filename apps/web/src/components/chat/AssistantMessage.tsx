@@ -1,15 +1,59 @@
 import React from "react";
 
-function inline(text: string) {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|\[ev-[\w:.-]+\])/g).map((part, index) => {
+function isSafeWebUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function inline(text: string): React.ReactNode {
+  const tokenRegex =
+    /(\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+|`[^`\n]+`|\[(?:ev|web|doc|rag|a2a|ocr|qr)-[\w:.-]+\]|\[web:[\w:.-]+\])/gi;
+
+  return text.split(tokenRegex).map((part, index) => {
+    if (!part) return null;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
+      return <strong key={index}>{inline(part.slice(2, -2))}</strong>;
+    }
+    const mdLink = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (mdLink && isSafeWebUrl(mdLink[2])) {
+      return (
+        <a
+          key={index}
+          href={mdLink[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-trust underline underline-offset-2 hover:opacity-80"
+        >
+          {mdLink[1]}
+        </a>
+      );
+    }
+    if (/^https?:\/\/\S+$/i.test(part) && isSafeWebUrl(part)) {
+      return (
+        <a
+          key={index}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-trust underline underline-offset-2 hover:opacity-80 break-all"
+        >
+          {part}
+        </a>
+      );
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={index} className="rounded bg-elevated px-1 text-xs">{part.slice(1, -1)}</code>;
+      return (
+        <code key={index} className="rounded bg-elevated px-1 text-xs">
+          {part.slice(1, -1)}
+        </code>
+      );
     }
-    if (/^\[ev-[\w:.-]+\]$/.test(part)) {
-      return <span key={index} className="rounded bg-trust/10 px-1.5 py-0.5 text-xs text-secondary">{part.slice(1, -1)}</span>;
+    if (/^\[(?:ev|web|doc|rag|a2a|ocr|qr)[:\-][\w:.-]+\]$/i.test(part)) {
+      return null;
     }
     return part;
   });

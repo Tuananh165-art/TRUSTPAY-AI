@@ -210,7 +210,10 @@ export function GuardianAuditView() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="trust" title={guardianMode}>
+          <Badge
+            variant="trust"
+            title={guardianMode === "MOCK_GUARDIAN_FIXTURE" ? "Guardian mô phỏng" : guardianMode}
+          >
             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
             <span>Bảo vệ Guardian</span>
           </Badge>

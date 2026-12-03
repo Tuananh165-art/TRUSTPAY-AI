@@ -101,8 +101,8 @@ flowchart LR
 | `services/ai` | Backend FastAPI, LangGraph DAG Orchestrator, RuntimeEvaluator, ToolRegistry, Agentic RAG + Tavily PII Firewall, Sales A2A Server, Guardian Proxy |
 | `packages/contracts` | JSON Schema Draft 2020-12 & kiểu TypeScript dùng chung giữa Web và AI |
 | `supabase` | PostgreSQL + pgvector + RLS migrations và dữ liệu seed |
-| `scripts` | Script kiểm thử hợp đồng API & tải (`scripts/testing/`), quay video demo (`scripts/demo/`), đóng gói nộp bài (`scripts/packaging/`) |
-| `docs` | Kiến trúc, báo cáo kiểm thử & hiệu năng thực đo, kịch bản demo, nháp Hướng dẫn 1 trang A4 & Outline 10 Slide |
+| `scripts` | Script kiểm thử hợp đồng API & hiệu năng (`scripts/testing/`) và tiện ích phát triển cục bộ (`scripts/trustpay.ps1`) |
+| `docs` | Tài liệu kiến trúc hệ thống, mô hình dữ liệu, bảo mật, báo cáo kiểm thử & hiệu năng thực đo |
 
 ---
 
@@ -120,19 +120,19 @@ flowchart LR
 - Logo đội `docs/assets/logo-team.png` (`apps/web/public/logo-team.png`, `apps/web/src/app/icon.png`) được tạo mới phục vụ cuộc thi MoMo Tech Contest 2026.
 
 ### Thư viện mã nguồn mở chính (`docs/demo/THIRD_PARTY.md`)
-- Backend (MIT / Apache-2.0 / BSD): `fastapi`, `uvicorn`, `pydantic`, `pydantic-settings`, `langgraph`, `langchain-core`, `a2a-sdk`, `httpx`, `redis`, `psycopg`, `pillow`, `pyyaml`, `jsonschema`, `pytest`, `hypothesis`, `imageio-ffmpeg`.
+- Backend (MIT / Apache-2.0 / BSD): `fastapi`, `uvicorn`, `pydantic`, `pydantic-settings`, `langgraph`, `langchain-core`, `a2a-sdk`, `httpx`, `redis`, `psycopg`, `pillow`, `pyyaml`, `jsonschema`, `pytest`, `hypothesis`.
 - Frontend (MIT / ISC / Apache-2.0): `next`, `react`, `react-dom`, `@tanstack/react-query`, `lucide-react`, `tailwindcss`, `typescript`, `vitest`, `@testing-library/react`, `@playwright/test`.
 - Chi tiết đầy đủ trong [THIRD_PARTY.md](docs/demo/THIRD_PARTY.md).
 
 ### Công cụ & Mô hình AI đã sử dụng
 - **Mô hình LLM / Embedding trong hệ thống:** `deepseek-chat` (tổng hợp phản hồi tiếng Việt), `gemini-2.5-flash` (định tuyến DAG có cấu trúc & `RuntimeEvaluator` judge), `gemini-embedding-001` / `gemini-embedding-2` (vector embedding cho RAG), **Tavily Search API** (tìm kiếm liên kết sản phẩm Web/Google công khai qua PII Firewall).
-- **Công cụ AI hỗ trợ phát triển:** Antigravity Agentic Coding Assistant hỗ trợ thiết kế kiến trúc, tái cấu trúc UI/UX, sinh bộ kiểm thử tự động và tạo asset logo đội `TD26-TEFAMP`.
+- **Công cụ AI hỗ trợ phát triển:** Antigravity Agentic Coding Assistant hỗ trợ thiết kế kiến trúc, tái cấu trúc UI/UX và sinh bộ kiểm thử tự động.
 
 ---
 
 ## 6. Kết quả Kiểm thử & Đo hiệu năng Thực tế
 
 Xem báo cáo số liệu chi tiết tại [API_AND_PERFORMANCE_REPORT.md](docs/testing/API_AND_PERFORMANCE_REPORT.md):
-- **Backend (`pytest`):** 184 test passed (kịch bản bảo mật đa tenant, Guardian DENY, RAG ACL, Web/Google Search, Contracts).
+- **Backend (`pytest`):** 188 test passed (kịch bản bảo mật đa tenant, Guardian DENY, RAG ACL, Web/Google Search, Contracts).
 - **Frontend (`typecheck` + `Vitest` + `next build`):** `tsc --noEmit` 0 lỗi · `9/9` test suites (`36/36` tests) PASS · Production build PASS.
 - **API & Tải đồng thời (`scripts/testing/api_and_perf_suite.py`):** 9/9 test hợp đồng & bảo mật PASS · `788.7 req/s` (`healthz` p50 `21.49 ms`), `815.9 req/s` (`finance/summary` p50 `12.92 ms`), `0.0%` lỗi ở tải burst `50` concurrent workers.

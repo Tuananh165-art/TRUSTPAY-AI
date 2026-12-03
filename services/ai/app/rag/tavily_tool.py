@@ -164,42 +164,61 @@ def _valid_web_price(value: int | None) -> int | None:
     return None
 
 
+_DISCOUNT_PREFIX_RE = re.compile(
+    r"(?:giảm(?:\s+(?:tới|đến|ngay|thêm))?|giam(?:\s+(?:toi|den|ngay|them))?|voucher|tặng|tang|trợ\s+giá|tro\s+gia|khuyến\s+mãi|khuyen\s+mai|hoàn\s+tiền|hoan\s+tien|nhập\s+mã|nhap\s+ma|cọc(?:\s+trước)?|coc(?:\s+truoc)?|đặt\s+cọc|dat\s+coc|thu\s+cũ|thu\s+cu)\s*$",
+    re.IGNORECASE,
+)
+
+
 def extract_vnd_price_hint(text: str) -> int | None:
-    """Safely parse Vietnamese VND price hints (e.g. '1.290.000đ', '1,45 triệu', '950k')."""
+    """Safely parse Vietnamese VND price hints, preferring actual prices over discount/voucher snippets."""
     if not text:
         return None
+
+    fallback_discount_price: int | None = None
+
+    def _consider(match_start: int, value: int | None) -> int | None:
+        nonlocal fallback_discount_price
+        if value is None:
+            return None
+        prefix = text[max(0, match_start - 24) : match_start]
+        if _DISCOUNT_PREFIX_RE.search(prefix):
+            if fallback_discount_price is None:
+                fallback_discount_price = value
+            return None
+        return value
 
     # 1. Explicit VND currency units ("1.290.000đ", "890.000 VND", "2.500.000 đ")
     for match in _PRICE_VND_RE.finditer(text):
         parsed = _parse_numeric_token(match.group(1), allow_decimal=False)
         if isinstance(parsed, int):
-            valid = _valid_web_price(parsed)
-            if valid is not None:
-                return valid
+            chosen = _consider(match.start(), _valid_web_price(parsed))
+            if chosen is not None:
+                return chosen
 
     # 2. Compound million expressions ("1tr5", "1 triệu 45")
     for match in _PRICE_MILLION_COMPOUND_RE.finditer(text):
         major, minor_str = int(match.group(1)), match.group(2)
         total = major * 1_000_000 + (int(minor_str) * 1_000_000) // (10 ** len(minor_str))
-        valid = _valid_web_price(total)
-        if valid is not None:
-            return valid
+        chosen = _consider(match.start(), _valid_web_price(total))
+        if chosen is not None:
+            return chosen
 
     # 3. Million expressions ("1,45 triệu", "1.5tr")
     for match in _PRICE_MILLION_RE.finditer(text):
         parsed = _parse_numeric_token(match.group(1), allow_decimal=True)
         if parsed is not None:
-            valid = _valid_web_price(round(parsed * 1_000_000))
-            if valid is not None:
-                return valid
+            chosen = _consider(match.start(), _valid_web_price(round(parsed * 1_000_000)))
+            if chosen is not None:
+                return chosen
 
     # 4. Compound thousand expressions ("950k5")
     for match in _PRICE_K_COMPOUND_RE.finditer(text):
         major, minor_str = int(match.group(1)), match.group(2)
         total = major * 1_000 + (int(minor_str) * 1_000) // (10 ** len(minor_str))
-        valid = _valid_web_price(total)
-        if valid is not None:
-            return valid
+        chosen = _consider(match.start(), _valid_web_price(total))
+        if chosen is not None:
+            return chosen
 
     # 5. Thousand expressions ("950k", "890 nghìn"), ignoring resolution/DPI tokens like 4K/16K DPI
     for match in _PRICE_K_RE.finditer(text):
@@ -213,11 +232,11 @@ def extract_vnd_price_hint(text: str) -> int | None:
         total = round(parsed * 1_000)
         if unit == "k" and total < 10_000:
             continue
-        valid = _valid_web_price(total)
-        if valid is not None:
-            return valid
+        chosen = _consider(match.start(), _valid_web_price(total))
+        if chosen is not None:
+            return chosen
 
-    return None
+    return fallback_discount_price
 
 
 class WebProductResult(BaseModel):

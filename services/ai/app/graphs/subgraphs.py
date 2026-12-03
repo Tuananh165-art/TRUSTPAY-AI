@@ -332,6 +332,12 @@ _TRAILING_BUDGET_RE = re.compile(
     r"(?:triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ|₫)?\b.*$",
     re.IGNORECASE,
 )
+_TRAILING_WEB_SUFFIX_RE = re.compile(
+    r"\s*(?:kèm|kem|cùng|cung|và|va|có|co)?\s*"
+    r"(?:(?:link|đường\s+dẫn|duong\s+dan|url)\s+(?:mua(?:\s+hàng)?|bán|sản\s+phẩm|tham\s+khảo)|"
+    r"trên\s+(?:web|mạng|mang|google|online|sàn)|qua\s+(?:web|google))(?:\s+(?:trên\s+(?:web|google)|online))?\s*$",
+    re.IGNORECASE,
+)
 
 
 _BROADER_PRODUCT_KEYWORDS = (
@@ -384,6 +390,7 @@ def _extract_product_query(normalized_input: str) -> str:
             break
         cleaned = updated
     cleaned = _TRAILING_BUDGET_RE.sub("", cleaned).strip(" ,.-:")
+    cleaned = _TRAILING_WEB_SUFFIX_RE.sub("", cleaned).strip(" ,.-:")
     if cleaned:
         return cleaned[:120]
     return normalized_input.strip()[:120]
@@ -750,7 +757,7 @@ class DomainStepExecutor:
             web_lines: list[str] = []
             for idx, wp in enumerate(web_products[:5]):
                 wp_url = str(wp.get("url") or "").strip()
-                wp_title = str(wp.get("title") or wp_url).strip()
+                wp_title = str(wp.get("title") or wp_url).strip().replace("[", "(").replace("]", ")")
                 wp_domain = str(wp.get("domain") or "").strip()
                 if detect_prompt_injection(wp_title):
                     wp_title = f"Sản phẩm tham khảo trên {wp_domain or 'web'}"
@@ -763,7 +770,7 @@ class DomainStepExecutor:
                 )
                 title_amts = extract_vnd_amounts(wp_title)
                 if any(a != valid_price for a in title_amts):
-                    wp_title = f"Sản phẩm {query}"
+                    wp_title = f"Sản phẩm {query}".replace("[", "(").replace("]", ")")
                 price_part = ""
                 if valid_price is not None and ev_id:
                     facts.append(
@@ -788,10 +795,11 @@ class DomainStepExecutor:
                         )
                     )
                 web_lines.append(
-                    f"- **{wp_title}**{domain_part}{price_part}: {wp_url}{cite_part}"
+                    f"- [{wp_title}]({wp_url}){domain_part}{price_part}{cite_part}"
                 )
             if google_shopping_url:
                 first_web_ev = next(iter(url_to_ev_id.values()), None)
+                cite_g = ""
                 if first_web_ev:
                     facts.append(
                         AgentFact(
@@ -801,10 +809,13 @@ class DomainStepExecutor:
                             evidence_ids=[first_web_ev],
                         )
                     )
-                web_lines.append(f"- Google Shopping: {google_shopping_url}")
+                    cite_g = f" [{first_web_ev}]"
+                web_lines.append(
+                    f"- [Tìm thêm trên Google Shopping]({google_shopping_url}){cite_g}"
+                )
             summary = (
-                f"Không có sản phẩm khớp trong danh mục nội bộ; tìm thấy {len(web_products)} "
-                f"gợi ý từ Web / Google cho “{query}”:\n" + "\n".join(web_lines)
+                f"Dưới đây là {len(web_products)} gợi ý sản phẩm từ Web / Google cho “{query}” "
+                "(nguồn web tham khảo):\n" + "\n".join(web_lines)
             )
         else:
             summary = "Chưa tìm thấy báo giá trong danh mục."

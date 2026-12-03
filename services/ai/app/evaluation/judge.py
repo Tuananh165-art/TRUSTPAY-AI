@@ -56,10 +56,13 @@ def _evidence_snippets_from_map(
         title = str(_get_field(ev, "title") or "")
         span = str(_get_field(ev, "span") or "")
         snippet = str(_get_field(ev, "snippet") or "")
+        source_uri = str(_get_field(ev, "source_uri") or "")
         trust_class = str(_get_field(ev, "trust_class") or "TRUSTED_INTERNAL")
         parts = [f"[{ev_id}] ({trust_class})"]
         if title:
             parts.append(title)
+        if source_uri.startswith(("http://", "https://")):
+            parts.append(f"URL: {source_uri}")
         if span:
             parts.append(span)
         if snippet:
