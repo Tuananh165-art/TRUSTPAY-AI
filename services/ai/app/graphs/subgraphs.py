@@ -7,6 +7,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +24,7 @@ from app.core.contracts import (
     RequestContext,
 )
 from app.core.redaction import redact_value
+from app.memory.service import MemoryService
 from app.rag.pipeline import AgenticRAGPipeline, format_untrusted_evidence_xml
 from app.storage.base import RepositoryPort
 from app.tools import finance_tools, payment_tools, personal_tools, sales_tools, shopping_tools
@@ -30,6 +32,10 @@ from app.tools.registry import ToolBudgetExceededError, ToolBudgetTracker, ToolR
 
 _SKU_RE = re.compile(r"\b([A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)+)\b")
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?\b")
+_TOMORROW_TIME_RE = re.compile(
+    r"\bngày mai\s+(?:lúc\s+)?([01]\d|2[0-3]):([0-5]\d)\b"
+    r"|\b([01]\d|2[0-3]):([0-5]\d)\s+ngày mai\b"
+)
 
 
 class _SearchCatalogArgs(BaseModel):
@@ -324,10 +330,12 @@ class DomainStepExecutor:
         repo: RepositoryPort,
         tool_registry: ToolRegistry,
         sales_a2a_client: SalesA2AClient | None = None,
+        memory_service: MemoryService | None = None,
     ) -> None:
         self._repo = repo
         self._registry = tool_registry
         self._sales_a2a = sales_a2a_client
+        self._memory = memory_service
 
     async def execute_step(
         self,
@@ -540,8 +548,13 @@ class DomainStepExecutor:
                             evidence_ids=[q.source_evidence_id],
                         )
                     )
-            except Exception:
+            except Exception as exc:
                 fallback_used = True
+                warnings.append(
+                    "sales_a2a_timeout"
+                    if getattr(exc, "code", None) == "A2A_TIMEOUT"
+                    else "sales_a2a_unavailable"
+                )
 
         # Build up to 3 typed QuoteSnapshots for SSE payload.quotes (preferring A2A quotes when available)
         quote_snapshots: list[dict[str, Any]] = []
@@ -612,15 +625,30 @@ class DomainStepExecutor:
         ev_by_id = {ev.id: ev.model_dump(mode="json") for ev in ev_list}
         dedup_ev = [EvidenceRef.model_validate(v) for v in ev_by_id.values()]
 
-        summary_items = ", ".join(
-            f"{it['name']} ({it['sku']}: {it['total_vnd']:,} VND)".replace(",", ".")
-            for it in items[:3]
-        )
-        summary = (
-            f"Tìm thấy {len(items)} sản phẩm phù hợp: {summary_items}."
-            if items
-            else "Không tìm thấy sản phẩm phù hợp trong danh mục."
-        )
+        quote_lines = []
+        for quote in quote_snapshots:
+            total = quote["total_vnd"]
+            limit_note = (
+                " · vượt mức bạn yêu cầu"
+                if parsed_budget_vnd is not None and total > parsed_budget_vnd
+                else ""
+            )
+            amount = f"{total:,}".replace(",", ".")
+            quote_lines.append(
+                f"- **{quote['sku']}** — {amount} VND · tồn kho: {quote['stock_available']}"
+                f"{limit_note} [{quote['source_evidence_id']}]"
+            )
+        summary = "\n".join(quote_lines) or "Chưa tìm thấy báo giá trong danh mục."
+        if self._memory and quote_snapshots:
+            preferences = await self._memory.list_memories(ctx, scope="preference")
+            saved_skus = {
+                value.strip().upper()
+                for memory in preferences
+                if memory.memory_key == "preferred_sku" and memory.consent_recorded_at
+                and isinstance(value := memory.memory_value.get("value"), str)
+            }
+            matched = [q["sku"] for q in quote_snapshots if q["sku"] in saved_skus]
+            warnings.extend(f"saved_preference_sku:{sku}" for sku in matched)
         latency_ms = int((time.perf_counter() - started) * 1000)
         res = AgentResult(
             request_id=ctx.request_id,
@@ -644,7 +672,7 @@ class DomainStepExecutor:
             "agent_result": res.model_dump(mode="json"),
             "evidence_by_id": ev_by_id,
             "proposals_by_id": {},
-            "degraded": False,
+            "degraded": fallback_used,
             "tool_calls": tool_calls,
             "errors": [],
             "catalog_items": items,
@@ -663,6 +691,7 @@ class DomainStepExecutor:
     ) -> dict[str, Any]:
         query = _extract_product_query(normalized_input)
         tool_calls = 0
+        fallback_used = False
         ev_list: list[EvidenceRef] = []
         facts: list[AgentFact] = []
         warnings: list[str] = []
@@ -700,8 +729,13 @@ class DomainStepExecutor:
                             evidence_ids=[q.source_evidence_id],
                         )
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                fallback_used = True
+                warnings.append(
+                    "sales_a2a_timeout"
+                    if getattr(exc, "code", None) == "A2A_TIMEOUT"
+                    else "sales_a2a_unavailable"
+                )
 
         if ctx.role in {"merchant", "reviewer", "service"}:
             skus = _SKU_RE.findall(normalized_input)
@@ -746,13 +780,17 @@ class DomainStepExecutor:
             missing_fields=[],
             warnings=warnings,
             errors=[],
-            metrics=AgentMetrics(latency_ms=latency_ms, tool_calls=tool_calls),
+            metrics=AgentMetrics(
+                latency_ms=latency_ms,
+                tool_calls=tool_calls,
+                fallback_used=fallback_used,
+            ),
         )
         return {
             "agent_result": res.model_dump(mode="json"),
             "evidence_by_id": ev_by_id,
             "proposals_by_id": {},
-            "degraded": False,
+            "degraded": fallback_used,
             "tool_calls": tool_calls,
             "errors": [],
         }
@@ -805,15 +843,18 @@ class DomainStepExecutor:
 
         if summary_data.get("empty_ledger"):
             summary = (
-                "Tài khoản chưa có dữ liệu ngân sách hoặc sổ chi tiêu (empty_ledger=true). "
-                "Hệ thống không tự suy đoán số dư."
+                "Sổ chi tiêu chưa có đủ dữ liệu để tính ngân sách khả dụng."
             )
         else:
+            amounts = [
+                f"{summary_data[field]:,}".replace(",", ".")
+                for field in ("budget_vnd", "spent_vnd", "reserved_vnd", "available_vnd", "per_tx_cap_vnd")
+            ]
+            budget, spent, reserved, available, cap = amounts
             summary = (
-                f"Ngân sách {summary_data['budget_vnd']:,} VND, đã chi {summary_data['spent_vnd']:,} VND, "
-                f"đang giữ chỗ {summary_data['reserved_vnd']:,} VND, khả dụng {summary_data['available_vnd']:,} VND, "
-                f"hạn mức mỗi giao dịch {summary_data['per_tx_cap_vnd']:,} VND."
-            ).replace(",", ".")
+                f"Ngân sách {budget} VND, đã chi {spent} VND và đang tạm giữ {reserved} VND. "
+                f"Bạn còn **{available} VND** khả dụng. Hạn mức mỗi giao dịch là {cap} VND."
+            )
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         res = AgentResult(
@@ -869,7 +910,9 @@ class DomainStepExecutor:
 
         status_val: Any = "abstained" if rag_res.status == "abstain" else "completed"
         summary = (
-            rag_res.abstention_reason or rag_res.answer_guidance_vi
+            "Tìm kiếm web công khai hiện không khả dụng."
+            if rag_res.abstention_reason == "public_search_unavailable"
+            else rag_res.answer_guidance_vi
             if rag_res.status == "abstain"
             else f"Đã truy xuất {len(ev_list)} đoạn bằng chứng liên quan."
         )
@@ -1128,8 +1171,14 @@ class DomainStepExecutor:
 
         iso_match = _ISO_DATE_RE.search(normalized_input)
         due_iso = iso_match.group(0) if iso_match else None
+        if due_iso is None and (tomorrow := _TOMORROW_TIME_RE.search(lower)):
+            hour, minute = tomorrow.groups()[:2] if tomorrow[1] is not None else tomorrow.groups()[2:]
+            local = datetime.now(ZoneInfo(ctx.timezone)) + timedelta(days=1)
+            due_iso = local.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0).isoformat()
         title = (
-            f"Theo dõi nhận hàng & bảo hành ({normalized_input[:60]})"
+            "Kiểm tra bảo hành bàn phím"
+            if "bảo hành" in lower and "bàn phím" in lower
+            else "Theo dõi đơn hàng"
             if source_order_id or "bàn phím" in lower or "đơn" in lower
             else f"Nhắc việc: {normalized_input[:80]}"
         )
@@ -1154,6 +1203,13 @@ class DomainStepExecutor:
         ev_by_id = {ev.id: ev.model_dump(mode="json") for ev in ev_list}
         prop_refs = [_to_proposal_ref(p) for p in draft_res.get("proposals", [])]
         task_obj = draft_res["task"]
+        due_at = task_obj.get("due_at")
+        schedule = (
+            " Hạn dự kiến "
+            + datetime.fromisoformat(due_at).astimezone(ZoneInfo(ctx.timezone)).strftime("%H:%M ngày %d/%m/%Y")
+            + f" ({ctx.timezone})."
+            if due_at else " Bạn có thể chọn thời gian trước khi xác nhận."
+        )
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         res = AgentResult(
@@ -1161,7 +1217,7 @@ class DomainStepExecutor:
             step_id=step_id,
             agent_id="personal",
             status="completed",
-            summary=f"Đã tạo bản nháp nhắc việc '{task_obj['title']}' (chờ bạn xác nhận).",
+            summary=f"Đã chuẩn bị bản nháp “{task_obj['title']}”.{schedule} Lịch nhắc chưa được tạo.",
             facts=[],
             evidence=ev_list,
             proposals=prop_refs,

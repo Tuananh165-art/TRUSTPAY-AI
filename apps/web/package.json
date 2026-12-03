@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start --port 3000 --hostname 127.0.0.1",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },

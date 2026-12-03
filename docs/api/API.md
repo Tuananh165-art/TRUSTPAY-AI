@@ -11,7 +11,7 @@
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/healthz`, `/api/v1/healthz` | Public | Liveness probe (`status: "ok"`). |
-| `GET` | `/readyz`, `/api/v1/readyz` | Public | Reports `payment_mode`, `ai_provider_mode`, `storage_backend`, `degraded`, `dependencies`, and boolean env presence (zero secret values). |
+| `GET` | `/readyz`, `/api/v1/readyz` | Public | Reports configured and effective `storage_backend`, `degraded`, dependency states, and boolean env presence (zero secret values). Provider states distinguish `mock`/`disabled`, `configured_unverified`, and `verified`; readiness does not call an LLM or Tavily. A configured Redis endpoint is verified by a Redis `PING` bounded to 500 ms. |
 
 ---
 

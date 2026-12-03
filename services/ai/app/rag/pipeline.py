@@ -309,6 +309,7 @@ class AgenticRAGPipeline:
         final_evidence = list(non_stale_evidence)
         used_web = False
         tavily_calls = 0
+        web_unavailable = False
 
         if (
             not internal_ok
@@ -324,6 +325,7 @@ class AgenticRAGPipeline:
                 calls_used_in_run=tavily_calls,
             )
             tavily_calls = web_res.calls_used
+            web_unavailable = web_res.status == "degraded"
             if web_res.evidence:
                 used_web = True
                 # Keep only web fallback evidence if internal failed relevance gate,
@@ -336,7 +338,7 @@ class AgenticRAGPipeline:
                 query=rewritten,
                 retrieve_mode=retrieve_mode,
                 evidence=[],
-                abstention_reason="insufficient_evidence",
+                abstention_reason="public_search_unavailable" if web_unavailable else "insufficient_evidence",
                 answer_guidance_vi=(
                     "Không tìm thấy bằng chứng nội bộ đủ độ liên quan trong phạm vi quyền truy cập hiện tại. "
                     "Hệ thống từ chối suy đoán hoặc bịa trích dẫn."

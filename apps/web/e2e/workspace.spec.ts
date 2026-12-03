@@ -1,8 +1,5 @@
-import path from "node:path";
 import { expect, test } from "@playwright/test";
-
-const ARTIFACT_DIR =
-  "C:\\Users\\anhdu\\.gemini\\antigravity\\brain\\8a6c0809-0284-4ce7-841f-44b0d777d962";
+import { randomUUID } from "node:crypto";
 
 const NORTH_STAR_PROMPT =
   "Tìm bàn phím dưới 1,5 triệu, xem tháng này tôi còn đủ ngân sách không, mua giúp tôi nếu phù hợp và nhắc tôi ngày giao";
@@ -18,7 +15,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
 
     await page.goto("/login");
     await expect(
-      page.getByText("Đăng nhập TRUSTPAY AI (Chế độ Trình diễn)"),
+      page.getByText("Đăng nhập TRUSTPAY AI", { exact: true }),
     ).toBeVisible();
 
     // Login as Tenant A (Personal)
@@ -44,7 +41,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       .locator('input[type="checkbox"]')
       .check();
     await page.getByRole("button", { name: "Lưu bộ nhớ" }).click();
-    await expect(page.getByText("TENANT_A_ONLY_PREF_777")).toBeVisible();
+    await expect(page.getByText("TENANT_A_ONLY_PREF_777").first()).toBeVisible();
 
     // Create a Tenant A order + proposal via authenticated BFF API for cross-tenant probe
     const orderResp = await page.request.post("/api/v1/orders/drafts", {
@@ -124,9 +121,9 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     await page.getByRole("button", { name: "Gửi" }).click();
 
     // Wait for SSE timeline completion
-    await expect(page.getByText("Hoàn tất lượt chạy")).toBeVisible({
-      timeout: 25_000,
-    });
+    await expect(
+      page.getByRole("heading", { name: /Tiến trình .*\(SSE\).*Hoàn tất/i }),
+    ).toBeVisible({ timeout: 25_000 });
 
     // Verify <=3 shopping options including KB-COMPACT-03 (915k), KB-MECH-01 (1.23M), KB-PRO-02 (1.51M over cap)
     await expect(page.getByText("Báo giá sản phẩm (3/3)")).toBeVisible();
@@ -145,7 +142,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     await expect(reviewLink).toBeVisible();
 
     await page.screenshot({
-      path: path.join(ARTIFACT_DIR, "workspace_north_star.png"),
+      path: testInfo.outputPath("workspace_north_star.png"),
       fullPage: true,
     });
 
@@ -154,7 +151,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     await page.waitForURL("**/review/**");
 
     // Verify provider_call_count == 0 BEFORE approval and Checkout disabled
-    await expect(page.getByText("0 lượt gọi")).toBeVisible();
+    await expect(page.getByText("0 lượt gọi", { exact: true })).toBeVisible();
     const approveBtn = page.getByRole("button", {
       name: "Xác nhận điều khoản",
     });
@@ -167,7 +164,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     // Step 1: Approve terms (still 0 provider calls)
     await approveBtn.click();
     await expect(checkoutBtn).toBeEnabled({ timeout: 10_000 });
-    await expect(page.getByText("0 lượt gọi")).toBeVisible();
+    await expect(page.getByText("0 lượt gọi", { exact: true })).toBeVisible();
 
     // Step 2: Open mock checkout -> CHECKOUT_PENDING, provider_call_count == 1
     await checkoutBtn.click();
@@ -191,21 +188,163 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     ).toBeVisible();
 
     await page.screenshot({
-      path: path.join(ARTIFACT_DIR, "payment_review_paid.png"),
+      path: testInfo.outputPath("payment_review_paid.png"),
       fullPage: true,
     });
 
-    // Return to Workspace -> verify Personal reminder created for PAID order
+    // PAID alone must not create a reminder without explicit consent and an ETA.
     await page
       .getByRole("link", { name: /^Workspace$/i })
       .first()
       .click();
     await page.waitForURL("**/");
     await expect(
-      page.getByText(/Nhắc lịch tự động sau thanh toán \([1-9]\d*\)/i),
+      page.getByText("Nhắc lịch cá nhân (0)", { exact: true }),
     ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page.getByText(/Chỉ tạo lịch nhắc khi bạn đồng ý và chọn thời điểm/i),
+    ).toBeVisible();
   });
 
+  test("stale terms require fresh approval and never initiate checkout", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "Desktop stale approval suite");
+    await page.goto("/login");
+    await page
+      .locator("div.rounded-xl")
+      .filter({ hasText: "Minh Anh · Cá nhân (Tenant A)" })
+      .getByRole("button", { name: "Vào Workspace" })
+      .click();
+    await page.waitForURL("**/");
+
+    const orderResponse = await page.request.post("/api/v1/orders/drafts", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { quote_ref: "quote-kb-compact-03", sku: "KB-COMPACT-03", quantity: 1 },
+    });
+    expect(orderResponse.status()).toBe(201);
+    const order = (await orderResponse.json()) as { order_id: string };
+    const proposalResponse = await page.request.post("/api/v1/guardian/proposals", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { order_ref: order.order_id, quote_ref: "quote-kb-compact-03" },
+    });
+    expect(proposalResponse.status()).toBe(201);
+    const proposal = (await proposalResponse.json()) as { proposal_id: string };
+
+    let staleResponseStatus = 0;
+    await page.route("**/api/v1/guardian/proposals/*/approve", async (route) => {
+      const body = route.request().postDataJSON() as { expected_version: number };
+      const response = await route.fetch({
+        postData: JSON.stringify({ ...body, expected_version: body.expected_version + 1 }),
+      });
+      staleResponseStatus = response.status();
+      await route.fulfill({ response });
+    });
+
+    await page.goto(`/review/${encodeURIComponent(proposal.proposal_id)}`);
+    await page.getByRole("button", { name: "Xác nhận điều khoản" }).click();
+    await expect(
+      page.getByText(/^Báo giá hoặc điều khoản đã thay đổi \/ hết hạn/i),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mở checkout (Mock)" })).toBeDisabled();
+    await expect(page.getByText("0 lượt gọi", { exact: true }).first()).toBeVisible();
+    expect(staleResponseStatus).toBe(409);
+    await page.screenshot({ path: testInfo.outputPath("stale_terms_blocked.png") });
+  });
+
+  test("redirect return query does not settle CHECKOUT_PENDING", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "Desktop payment redirect suite");
+    await page.goto("/login");
+    await page
+      .locator("div.rounded-xl")
+      .filter({ hasText: "Minh Anh · Cá nhân (Tenant A)" })
+      .getByRole("button", { name: "Vào Workspace" })
+      .click();
+    await page.waitForURL("**/");
+
+    const orderResponse = await page.request.post("/api/v1/orders/drafts", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { quote_ref: "quote-kb-compact-03", sku: "KB-COMPACT-03", quantity: 1 },
+    });
+    expect(orderResponse.status()).toBe(201);
+    const order = (await orderResponse.json()) as { order_id: string };
+    const proposalResponse = await page.request.post("/api/v1/guardian/proposals", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { order_ref: order.order_id, quote_ref: "quote-kb-compact-03" },
+    });
+    expect(proposalResponse.status()).toBe(201);
+    const proposal = (await proposalResponse.json()) as {
+      proposal_id: string;
+      version: number;
+      canonical_terms_hash: string;
+    };
+    const approvalResponse = await page.request.post(
+      `/api/v1/guardian/proposals/${encodeURIComponent(proposal.proposal_id)}/approve`,
+      {
+        headers: { "X-Demo-Token": "demo-token-personal-a" },
+        data: {
+          expected_version: proposal.version,
+          canonical_terms_hash: proposal.canonical_terms_hash,
+          nonce: randomUUID(),
+        },
+      },
+    );
+    expect(approvalResponse.status()).toBe(200);
+
+    await page.goto(`/review/${encodeURIComponent(proposal.proposal_id)}`);
+    await page.getByRole("button", { name: "Mở checkout (Mock)" }).click();
+    await expect(page.getByText("CHECKOUT_PENDING", { exact: true })).toBeVisible();
+    await page.goto(`/review/${encodeURIComponent(proposal.proposal_id)}?payment=success`);
+
+    await expect(page.getByText("CHECKOUT_PENDING", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Redirect \/ ảnh chụp màn hình KHÔNG xác nhận thanh toán/i)).toBeVisible();
+    await expect(page.getByText("1 lượt gọi", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/Biên lai đối soát:/i)).toHaveCount(0);
+    await expect(page.getByText(/Đã đối soát · Thanh toán thành công/i)).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("redirect_still_pending.png") });
+  });
+
+  test("BFF rejects cross-origin session-cookie approval", async ({ request }) => {
+    const orderResponse = await request.post("/api/v1/orders/drafts", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { quote_ref: "quote-kb-compact-03", sku: "KB-COMPACT-03", quantity: 1 },
+    });
+    expect(orderResponse.status()).toBe(201);
+    const order = (await orderResponse.json()) as { order_id: string };
+    const proposalResponse = await request.post("/api/v1/guardian/proposals", {
+      headers: { "X-Demo-Token": "demo-token-personal-a" },
+      data: { order_ref: order.order_id, quote_ref: "quote-kb-compact-03" },
+    });
+    expect(proposalResponse.status()).toBe(201);
+    const proposal = (await proposalResponse.json()) as { proposal_id: string };
+
+    const attackResponse = await request.post(
+      `/api/v1/guardian/proposals/${encodeURIComponent(proposal.proposal_id)}/approve`,
+      {
+        headers: {
+          Origin: "https://attacker.example",
+          Cookie: "trustpay_session=synthetic.jwt.fixture; trustpay_csrf=csrf-e2e-fixture",
+          "X-CSRF-Token": "csrf-e2e-fixture",
+        },
+        data: {
+          expected_version: 1,
+          canonical_terms_hash: "sha256:terms-fixture",
+          nonce: randomUUID(),
+        },
+      },
+    );
+    expect(attackResponse.status()).toBe(403);
+
+    const detailResponse = await request.get(
+      `/api/v1/guardian/proposals/${encodeURIComponent(proposal.proposal_id)}`,
+      { headers: { "X-Demo-Token": "demo-token-personal-a" } },
+    );
+    const detail = (await detailResponse.json()) as {
+      payment_status?: { provider_calls_count?: number } | null;
+      decision?: { provider_calls_made?: number };
+    };
+    expect(
+      detail.payment_status?.provider_calls_count ?? detail.decision?.provider_calls_made ?? 0,
+    ).toBe(0);
+  });
   test("Scenario 3: Over-Cap Deny & Authorization Revoke (provider_call_count == 0)", async ({
     page,
   }, testInfo) => {
@@ -226,9 +365,9 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       "Tìm bàn phím cơ để so sánh",
     );
     await page.getByRole("button", { name: "Gửi" }).click();
-    await expect(page.getByText("Hoàn tất lượt chạy")).toBeVisible({
-      timeout: 25_000,
-    });
+    await expect(
+      page.getByRole("heading", { name: /Tiến trình .*\(SSE\).*Hoàn tất/i }),
+    ).toBeVisible({ timeout: 25_000 });
 
     // Draft order & proposal on over-cap KB-PRO-02
     const kbProCard = page
@@ -254,15 +393,15 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     ).toBeDisabled();
     await expect(page.getByText("0 lượt gọi", { exact: true })).toBeVisible();
 
-    // Also create & approve a valid KB-COMPACT-03 proposal, then revoke it in /audit
+    // Also create & approve a budget-safe MOUSE-01 proposal, then revoke it in /audit
     const ordRes = await page.request.post("/api/v1/orders/drafts", {
       headers: { "X-Demo-Token": "demo-token-personal-a" },
-      data: { quote_ref: "quote-kb-compact-03", sku: "KB-COMPACT-03", quantity: 1 },
+      data: { quote_ref: "quote-mouse-01", sku: "MOUSE-01", quantity: 1 },
     });
     const ord = (await ordRes.json()) as { order_id: string };
     const propRes = await page.request.post("/api/v1/guardian/proposals", {
       headers: { "X-Demo-Token": "demo-token-personal-a" },
-      data: { order_ref: ord.order_id, quote_ref: "quote-kb-compact-03" },
+      data: { order_ref: ord.order_id, quote_ref: "quote-mouse-01" },
     });
     const prop = (await propRes.json()) as {
       proposal_id: string;
@@ -276,7 +415,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
         data: {
           expected_version: prop.version,
           canonical_terms_hash: prop.canonical_terms_hash,
-          nonce: "e2e-revoke-nonce-1",
+          nonce: randomUUID(),
         },
       },
     );
@@ -323,7 +462,7 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
     ).toBe(0);
 
     await page.screenshot({
-      path: path.join(ARTIFACT_DIR, "guardian_audit_denied.png"),
+      path: testInfo.outputPath("guardian_audit_denied.png"),
       fullPage: true,
     });
   });
@@ -348,6 +487,11 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       page.getByText("Tải ảnh Hóa đơn (OCR) & Giải mã VietQR (EMVCo)"),
     ).toBeVisible();
 
+    await page
+      .getByRole("button", {
+        name: /Dán chuỗi VietQR hoặc nhập thông tin đối chiếu/,
+      })
+      .click();
     await page.fill("#ocr-expected-amount", "1230000");
     await page.fill("#ocr-expected-merchant", "TechVN Gear Shop");
     await page.fill("#qr-payload-test-input", MISMATCH_VIETQR_PAYLOAD);
@@ -372,8 +516,99 @@ test.describe("TRUSTPAY AI E2E Verification", () => {
       .getByRole("button", { name: "Dùng dữ liệu đã rà soát vào chat" })
       .click();
     await expect(
-      page.locator('textarea[aria-label="Nhập tin nhắn tiếng Việt"]'),
-    ).toHaveValue(/Thông tin hóa đơn\/VietQR đã rà soát/);
+      page.getByRole("heading", { name: /HÓA ĐƠN THANH TOÁN VIETQR/ }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Xác nhận nội dung (1.230.000 ₫)" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Xác nhận nội dung (1.230.000 ₫)" }).click();
+    await expect(page.getByText(/Chưa có lệnh chuyển tiền hoặc xác nhận thanh toán/i)).toBeVisible();
+    await expect(page.getByText(/Thanh toán thành công/i)).toHaveCount(0);
+  });
+
+  test("unavailable OCR is not presented as analyzed or added to chat", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "Desktop OCR modal suite");
+    await page.route("**/api/v1/media/image", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        media_id: "synthetic-ocr-unavailable",
+        media_type: "image",
+        image_category: "general_image",
+        ai_description: "synthetic description must not be shown",
+        ai_assessment: "synthetic assessment must not be shown",
+        trust_class: "UNTRUSTED_USER_MEDIA",
+        engine_mode: "unavailable",
+        extracted_fields: [],
+        mismatch_flags: ["OCR_UNAVAILABLE"],
+        ocr: { engine_mode: "unavailable", image_category: "general_image", ai_description: "synthetic description must not be shown", ai_assessment: "synthetic assessment must not be shown", mismatch_warnings: ["OCR_UNAVAILABLE"] },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        requires_user_review: true,
+      }),
+    }));
+
+    await page.goto("/login");
+    await page.locator("main button").first().click();
+    await page.waitForURL("**/");
+    await page.locator("form button").nth(1).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "synthetic.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p2cAAAAASUVORK5CYII=", "base64"),
+    });
+
+    await expect(page.getByTestId("ocr-unavailable")).toBeVisible();
+    await expect(page.getByText("synthetic description must not be shown")).toHaveCount(0);
+    await expect(page.getByText("synthetic assessment must not be shown")).toHaveCount(0);
+    await expect(page.getByTestId("ocr-use-extracted")).toHaveCount(0);
+  });
+
+  test("QR link is preview only", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "Desktop QR preview suite");
+    const url = "https://untrusted.example/pay?amount=1230000";
+    const externalRequests: string[] = [];
+    let popupCount = 0;
+    page.on("request", (request) => {
+      if (request.url().startsWith("https://untrusted.example/")) {
+        externalRequests.push(request.url());
+      }
+    });
+    page.on("popup", () => popupCount++);
+    await page.addInitScript((detectedUrl) => {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: async () => new MediaStream() },
+      });
+      Object.defineProperty(window, "BarcodeDetector", {
+        configurable: true,
+        value: class {
+          async detect() {
+            return [{ rawValue: detectedUrl }];
+          }
+        },
+      });
+      HTMLMediaElement.prototype.play = async function () {
+        Object.defineProperty(this, "readyState", { configurable: true, value: 2 });
+      };
+    }, url);
+
+    await page.goto("/login");
+    await page
+      .locator("div.rounded-xl")
+      .filter({ hasText: "Minh Anh · Cá nhân (Tenant A)" })
+      .getByRole("button", { name: "Vào Workspace" })
+      .click();
+    await page.waitForURL("**/");
+    await page.getByRole("button", { name: "Tải ảnh hóa đơn hoặc mã VietQR" }).click();
+
+    await expect(page.getByText(url)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("button", { name: /mở liên kết/i })).toHaveCount(0);
+    await expect(page.locator(`a[href="${url}"]`)).toHaveCount(0);
+    await page.getByRole("button", { name: "Dùng dữ liệu đã rà soát vào chat" }).click();
+    await expect(page.getByText(url)).toBeVisible();
+    await expect(page.locator(`a[href="${url}"]`)).toHaveCount(0);
+    expect(popupCount).toBe(0);
+    expect(externalRequests).toEqual([]);
   });
 
   test("Scenario 5: Responsive Layout (Desktop 1280x800 & Mobile 390x844) + Keyboard Focus", async ({

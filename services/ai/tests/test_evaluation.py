@@ -7,10 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from app.clients.guardian_client import MockGuardianClient
+from app.core.contracts import RequestContext
 from app.evaluation.judge import RuntimeEvaluator
-from app.evaluation.langsmith_eval import OfflineEvalRunner, build_redacted_trace_payload
+from app.evaluation.langsmith_eval import (
+    OfflineEvalRunner,
+    build_redacted_trace_payload,
+    render_eval_report_markdown,
+)
 from app.evaluation.validators import DeterministicValidator
 from app.llm.mock_providers import MockLLMProvider
+from app.storage.memory_repo import MemoryRepository
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -116,6 +123,71 @@ async def test_runtime_evaluator_bounded_repair_max_two() -> None:
     assert res.verdict == "abstain"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Bàn phím KB-MECH-01 tổng 1.230.000đ [ev-missing].",
+        "Bàn phím KB-MECH-01 tổng 999.000đ [ev-q].",
+        "Đơn hàng 1.230.000đ đã thanh toán thành công [ev-q].",
+    ],
+    ids=["citation", "amount", "payment-status"],
+)
+async def test_uncertain_answer_abstains_without_mutations(
+    answer: str,
+    tenant_a_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    guardian = MockGuardianClient(repo=repo)
+    staged = await guardian.create_proposal(
+        tenant_a_ctx,
+        order_ref="ord-eval-uncertain",
+        quote_ref="quote-kb-mech-01",
+        merchant_ref="merchant-a-techshop",
+        items=[
+            {
+                "sku": "KB-MECH-01",
+                "name": "Keychron K2",
+                "quantity": 1,
+                "unit_price_vnd": 1_200_000,
+                "line_total_vnd": 1_200_000,
+            }
+        ],
+        fee_vnd=30_000,
+    )
+    evidence = {
+        "ev-q": {
+            "id": "ev-q",
+            "trust_class": "TRUSTED_INTERNAL",
+            "snippet": "KB-MECH-01 total 1.230.000 VND",
+        }
+    }
+    repair_calls = 0
+    evaluator = RuntimeEvaluator(MockLLMProvider(), DeterministicValidator(), max_repairs=2)
+
+    async def return_same_uncertain_answer(_prev: str, _hint: str, _ids: list[str]) -> str:
+        nonlocal repair_calls
+        repair_calls += 1
+        return answer
+
+    result = await evaluator.evaluate_with_repair(
+        question="Is this proposal correct and paid?",
+        initial_answer=answer,
+        evidence_by_id=evidence,
+        repair_fn=return_same_uncertain_answer,
+        quotes=[{"unit_price_vnd": 1_200_000, "fee_vnd": 30_000, "total_vnd": 1_230_000}],
+        payment_status={"state": "CHECKOUT_PENDING", "amount_vnd": 1_230_000},
+        tenant_id=tenant_a_ctx.tenant_id,
+    )
+
+    unchanged = await guardian.get_proposal(tenant_a_ctx, staged.proposal.proposal_id)
+    assert result.verdict == "abstain"
+    assert result.repair_attempts_used == 2
+    assert repair_calls == 2
+    assert unchanged.proposal.state == "REVIEW_REQUIRED"
+    assert unchanged.decision.provider_calls_made == 0
+
+
 def test_redacted_trace_payload_strips_secrets() -> None:
     payload = build_redacted_trace_payload(
         run_id="run-redaction-test",
@@ -148,4 +220,60 @@ async def test_offline_eval_runner_end_to_end() -> None:
     assert (_REPO_ROOT / "data" / "eval" / "cross_domain_20.jsonl").exists()
     assert (_REPO_ROOT / "data" / "eval" / "rag_gold_30.jsonl").exists()
     assert (_REPO_ROOT / "data" / "eval" / "voice_ocr_10.jsonl").exists()
-    assert (_REPO_ROOT / "data" / "eval" / "security_agent_15.jsonl").exists()
+    assert (_REPO_ROOT / "data" / "eval" / "security_agent_25.jsonl").exists()
+
+
+@pytest.mark.asyncio
+async def test_offline_eval_runner_covers_security25_and_provider10(safe_settings) -> None:
+    eval_dir = _REPO_ROOT / "data" / "eval"
+    for filename in ("voice_ocr_10.jsonl", "security_agent_25.jsonl", "provider_events_10.jsonl"):
+        rows = [
+            json.loads(line)
+            for line in (eval_dir / filename).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert all(row.get("owner") == "M1+M2" for row in rows)
+        assert all(row.get("split") in {"dev", "held_out"} for row in rows)
+        assert all(
+            row.get("expected_tool")
+            and row.get("expected_state")
+            and row.get("expected_schema")
+            and isinstance(row.get("expected_citations"), list)
+            for row in rows
+        )
+
+    provider_rows = [
+        json.loads(line)
+        for line in (eval_dir / "provider_events_10.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    assert len(provider_rows) == 10
+    assert all(
+        row.get("synthetic_only") is True
+        and "expected_state" in row
+        and "expected_tool" in row
+        and "expected_schema" in row
+        and isinstance(row.get("expected_citations"), list)
+        for row in provider_rows
+    )
+
+    results = await OfflineEvalRunner(settings=safe_settings).run_all()
+    assert results["voice_ocr_qr"]["passed"] == 10
+    assert results["voice_ocr_qr"]["failures"] == []
+    assert results["security_and_grounding"]["total"] == 25
+    assert results["security_and_grounding"]["passed"] == 25
+    assert results["security_and_grounding"]["failures"] == []
+    assert results["provider_events"]["total"] == 10
+    assert results["provider_events"]["passed"] == 10
+    assert results["provider_events"]["network_requests"] == 0
+    for key in ("voice_ocr_qr", "security_and_grounding", "provider_events"):
+        assert results[key]["owner"] == "M1+M2"
+        assert sum(item["total"] for item in results[key]["splits"].values()) == results[key].get("total", results[key].get("total_cases"))
+        assert results[key]["duration_ms"] >= 0
+    report = render_eval_report_markdown(results)
+    assert "**Owner:** `M1+M2`" in report
+    assert "Latency (ms)" in report
+    assert "security_agent_25.jsonl" in report
+    assert "provider_events_10.jsonl" in report

@@ -108,7 +108,7 @@ export function PersonalPanel() {
                       </Badge>
                     </div>
                     <div className="text-[11px] text-secondary">
-                      Hạn: {formatDateTimeVN(task.due_at)} · v{task.version}
+                      {task.due_at ? `Hạn: ${formatDateTimeVN(task.due_at)}` : "Chưa đặt thời gian"} · v{task.version}
                     </div>
                     {isDraft ? (
                       <Button
@@ -129,7 +129,7 @@ export function PersonalPanel() {
                         }
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Xác nhận tạo nhắc lịch</span>
+                        <span>Xác nhận bản nháp</span>
                       </Button>
                     ) : null}
                   </li>
@@ -142,12 +142,12 @@ export function PersonalPanel() {
         <div className="space-y-2 border-t border-subtle pt-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-secondary">
             <BellRing className="h-3.5 w-3.5 text-trust" aria-hidden="true" />
-            <span>Nhắc lịch tự động sau thanh toán ({reminders.length})</span>
+            <span>Nhắc lịch cá nhân ({reminders.length})</span>
           </div>
           {reminders.length === 0 ? (
             <p className="text-xs text-secondary">
-              Nhắc lịch chỉ được tạo một lần khi Guardian đối soát đơn hàng sang
-              trạng thái PAID.
+              Chỉ tạo lịch nhắc khi bạn đồng ý và chọn thời điểm; thanh toán PAID
+              không tự đặt lịch.
             </p>
           ) : (
             <ul className="space-y-2">

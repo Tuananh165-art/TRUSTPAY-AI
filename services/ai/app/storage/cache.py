@@ -11,6 +11,7 @@ Hard safety rules (T21 / US14):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -129,10 +130,12 @@ class VersionedCache:
         redis_url: str | None = None,
         *,
         redis_client: Any | None = None,
+        backend: str | None = None,
         default_ttls: dict[str, int] | None = None,
     ) -> None:
         self._redis_url = (redis_url or "").strip()
         self._redis = redis_client
+        self.backend = backend or ("redis" if self._redis_url else "memory")
         self._redis_disabled = False
         self._memory = _InMemoryTTLCache()
         self._ttls = {**DEFAULT_TTLS, **(default_ttls or {})}
@@ -234,6 +237,21 @@ class VersionedCache:
             self.metrics["redis_fallbacks"] += 1
             self._redis_disabled = True
             return None
+
+    async def health_check(self) -> bool:
+        """Verify configured Redis with a bounded ping; memory fallback is not Redis health."""
+        if not self._redis_url or self._redis_disabled:
+            return False
+        client = await self._get_redis()
+        if client is None:
+            return False
+        try:
+            return bool(await asyncio.wait_for(client.ping(), timeout=0.5))
+        except Exception:
+            self.metrics["redis_fallbacks"] += 1
+            self._redis_disabled = True
+            await self.close()
+            return False
 
     async def get(
         self,

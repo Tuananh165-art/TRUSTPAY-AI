@@ -41,4 +41,10 @@ describe("transfer-parser", () => {
     const result = parseTransferCommand("kiểm tra số dư chi tiêu tháng này");
     expect(result).toBeNull();
   });
+
+  it("keeps proposal requests and negated transfers out of the transfer preview", () => {
+    expect(parseTransferCommand("Tìm bàn phím dưới 1,5 triệu và lập đề xuất thanh toán cho KB-MECH-01.")).toBeNull();
+    expect(parseTransferCommand("Không chuyển khoản Shop TechVN 50k.")).toBeNull();
+    expect(parseTransferCommand("Hãy chuyển khoản Shop TechVN 50k.")).not.toBeNull();
+  });
 });

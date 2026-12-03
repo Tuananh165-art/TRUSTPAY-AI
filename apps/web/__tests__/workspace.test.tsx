@@ -11,6 +11,7 @@ import type {
 } from "@trustpay/contracts";
 import { formatDateTimeVN, formatVnd } from "@/lib/format";
 import { AuthProvider, useAuth } from "@/lib/auth-context";
+import { AgentTimeline } from "@/components/chat/AgentTimeline";
 import { CitationList } from "@/components/chat/CitationList";
 import { StatusBanner } from "@/components/layout/StatusBanner";
 import { PaymentReviewView } from "@/components/review/PaymentReviewView";
@@ -327,6 +328,53 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     expect(screen.getByText(/1 lượt gọi/i)).toBeInTheDocument();
   });
 
+  it("does not report success or invalidate settled data when requested PAID returns UNKNOWN", async () => {
+    window.sessionStorage.setItem("trustpay.auth.token", "demo-token-personal-a");
+    const pendingPayment: PaymentStatus = {
+      payment_id: "pay-unknown-response",
+      proposal_id: "prop-test-001",
+      order_ref: "ord-test-001",
+      state: "CHECKOUT_PENDING",
+      provider_mode: "mock",
+      amount_vnd: 1_230_000,
+      currency: "VND",
+      updated_at: "2026-11-28T03:10:00Z",
+      provider_calls_count: 1,
+    };
+    vi.spyOn(apiClient, "getProposal").mockResolvedValue({
+      proposal: { ...BASE_PROPOSAL, state: "CHECKOUT_PENDING" },
+      decision: { ...BASE_DECISION, decision: "ALLOW_TO_INITIATE_CHECKOUT" },
+      payment_status: pendingPayment,
+      payment_id: pendingPayment.payment_id,
+      guardian_mode: "MOCK_GUARDIAN_FIXTURE",
+      provider_mode: "mock",
+    });
+    vi.spyOn(apiClient, "sendMockProviderEvent").mockResolvedValue({
+      ...pendingPayment,
+      state: "UNKNOWN",
+      receipt_ref: null,
+    });
+
+    const { queryClient } = renderWithProviders(
+      <PaymentReviewView proposalId="prop-test-001" />,
+    );
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sự kiện PAID" }),
+    );
+
+    expect(
+      await screen.findByText("Chưa đối soát được thanh toán."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Guardian đã đối soát sự kiện thanh toán thành công/i),
+    ).not.toBeInTheDocument();
+    expect(
+      invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey?.[0]),
+    ).toEqual(["finance"]);
+  });
+
   it("renders CitationList trust/stale badges and StatusBanner DEMO · MOCK MODE + DEGRADED state", async () => {
     const citations: EvidenceRef[] = [
       {
@@ -381,6 +429,127 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders only canonical readiness modes and identifies an offline API", async () => {
+    vi.spyOn(apiClient, "getReadyz").mockRejectedValue(new Error("offline"));
+
+    renderWithProviders(<StatusBanner />);
+
+    expect(await screen.findByText("API OFFLINE", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText(/DEMO.*MOCK MODE/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI:.*Mock/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the offline indicator when a readiness refresh fails with cached data", async () => {
+    vi.spyOn(apiClient, "getReadyz").mockRejectedValue(new Error("offline"));
+    const { queryClient } = renderWithProviders(<StatusBanner />);
+    queryClient.setQueryData(["system", "readyz"], {
+      status: "ready",
+      payment_mode: "mock",
+      ai_provider_mode: "mock",
+      storage_backend: "memory",
+      degraded: false,
+      dependencies: {},
+    });
+
+    expect(await screen.findByText("API OFFLINE", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText("DEMO · MOCK MODE")).toBeInTheDocument();
+    expect(screen.getByText("DEGRADED")).toBeInTheDocument();
+  });
+
+  it("uses payment and AI modes returned by canonical readiness", async () => {
+    vi.spyOn(apiClient, "getReadyz").mockResolvedValue({
+      status: "ready",
+      payment_mode: "sepay_sandbox",
+      ai_provider_mode: "live",
+      storage_backend: "memory",
+      degraded: false,
+      dependencies: {},
+    });
+
+    renderWithProviders(<StatusBanner />);
+
+    expect(await screen.findByText("SANDBOX MODE")).toBeInTheDocument();
+    expect(screen.getByText("AI: Cấu hình model thật")).toBeInTheDocument();
+    expect(screen.queryByText(/DEMO.*MOCK MODE/)).not.toBeInTheDocument();
+  });
+
+  it("renders safe citation links and keeps non-HTTPS source URIs as text", () => {
+    const citations: EvidenceRef[] = [
+      {
+        id: "web-safe",
+        source_type: "web_search",
+        source_uri: "https://example.invalid/source",
+        document_version: "v3",
+        span: "web=0-20",
+        retrieved_at: "2026-11-28T03:00:00Z",
+        trust_class: "UNTRUSTED_WEB",
+      },
+      {
+        id: "internal",
+        source_type: "knowledge_chunk",
+        source_uri: "kb://public/safety-faq-v1",
+        document_version: "v2",
+        span: "chars=0-20",
+        retrieved_at: "2026-11-28T03:00:00Z",
+        trust_class: "TRUSTED_INTERNAL",
+      },
+      {
+        id: "unsafe",
+        source_type: "web_search",
+        source_uri: "javascript:alert(1)",
+        document_version: "v1",
+        span: "web=0-10",
+        retrieved_at: "2026-11-28T03:00:00Z",
+        trust_class: "UNTRUSTED_WEB",
+      },
+    ];
+
+    renderWithProviders(<CitationList citations={citations} defaultOpen />);
+
+    const safeLink = screen.getByRole("link", { name: "https://example.invalid/source" });
+    expect(safeLink).toHaveAttribute("target", "_blank");
+    expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getAllByText(/Truy xuất:/)).toHaveLength(3);
+    expect(screen.queryByRole("link", { name: "kb://public/safety-faq-v1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "javascript:alert(1)" })).not.toBeInTheDocument();
+  });
+
+  it("does not label failed or clarification agent work as complete", () => {
+    const result = {
+      request_id: "req-1",
+      step_id: "step-1",
+      agent_id: "finance" as const,
+      status: "failed" as const,
+      summary: "failed",
+      facts: [],
+      evidence: [],
+      proposals: [],
+      missing_fields: [],
+      warnings: [],
+      errors: [],
+      metrics: { latency_ms: 1, tool_calls: 0 },
+    };
+
+    renderWithProviders(
+      <AgentTimeline
+        events={[]}
+        agentResults={[
+          result,
+          { ...result, agent_id: "personal", status: "clarify_required" },
+          { ...result, agent_id: "shopping", status: "degraded" },
+        ]}
+        isRunning={false}
+      />,
+    );
+
+    expect(screen.queryByText("Hoàn tất")).not.toBeInTheDocument();
+    expect(screen.getByText("Có lỗi")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mở rộng tiến trình" }));
+    expect(screen.getByText("Lỗi")).toBeInTheDocument();
+    expect(screen.getByText("Cần làm rõ")).toBeInTheDocument();
+    expect(screen.getByText("Giảm cấp")).toBeInTheDocument();
+  });
+
   it("clears React Query cache, active streams, and storage on persona switch and logout", async () => {
     const streamCleanup = vi.fn();
 
@@ -408,8 +577,8 @@ describe("TrustPay Web Workspace Unit Tests", () => {
           </button>
           <button
             type="button"
-            onClick={() => {
-              loginWithDemoToken("demo-token-personal-a");
+            onClick={async () => {
+              await loginWithDemoToken("demo-token-personal-a");
               setCacheCount(qc.getQueryCache().getAll().length);
             }}
           >
@@ -417,8 +586,8 @@ describe("TrustPay Web Workspace Unit Tests", () => {
           </button>
           <button
             type="button"
-            onClick={() => {
-              loginWithDemoToken("demo-token-personal-b");
+            onClick={async () => {
+              await loginWithDemoToken("demo-token-personal-b");
               setCacheCount(qc.getQueryCache().getAll().length);
             }}
           >
@@ -439,12 +608,16 @@ describe("TrustPay Web Workspace Unit Tests", () => {
 
     renderWithProviders(<AuthTestHarness />);
 
+    window.localStorage.setItem("unrelated.preference", "keep");
     fireEvent.click(screen.getByRole("button", { name: "LoginA" }));
-    expect(screen.getByTestId("auth-user")).toHaveTextContent("user-a-personal");
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-user")).toHaveTextContent("user-a-personal");
+    });
     expect(screen.getByTestId("auth-tenant")).toHaveTextContent("tenant-a");
     expect(window.sessionStorage.getItem("trustpay.auth.token")).toBe(
       "demo-token-personal-a",
     );
+    expect(window.localStorage.getItem("trustpay.auth.token")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "SeedCache" }));
     expect(screen.getByTestId("cache-count")).toHaveTextContent("1");
@@ -472,5 +645,6 @@ describe("TrustPay Web Workspace Unit Tests", () => {
     expect(streamCleanup).toHaveBeenCalledTimes(2);
     expect(window.sessionStorage.getItem("trustpay.auth.token")).toBeNull();
     expect(window.localStorage.getItem("trustpay.auth.token")).toBeNull();
+    expect(window.localStorage.getItem("unrelated.preference")).toBe("keep");
   });
 });

@@ -73,6 +73,10 @@ class MockLLMProvider(
         self.embedding_dim = embedding_dim
         self.model_id = "mock-trustpay-v1"
 
+    @property
+    def embedding_revision(self) -> str:
+        return "mock:mock-hash-embed-v1"
+
     async def generate(
         self,
         messages: list[dict[str, Any]],

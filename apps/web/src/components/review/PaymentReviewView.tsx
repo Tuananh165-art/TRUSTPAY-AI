@@ -45,6 +45,7 @@ import {
 } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { paymentOutcome } from "@/lib/payment-outcome";
 import {
   Card,
   CardContent,
@@ -74,6 +75,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
   const [authorizationId, setAuthorizationId] = useState<string | null>(null);
   const [guardianMode, setGuardianMode] = useState<string>("MOCK_GUARDIAN_FIXTURE");
   const [providerMode, setProviderMode] = useState<string>("mock");
+  const checkoutLabel = providerMode === "sepay_sandbox" ? "Yêu cầu checkout (SePay Sandbox)" : "Mở checkout (Mock)";
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -169,7 +171,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       if (res.authorization_id) setAuthorizationId(res.authorization_id);
       await queryClient.invalidateQueries({ queryKey: ["finance"] });
       setStatusNotice(
-        "Đã xác nhận điều khoản và cấp quyền thanh toán tạm giữ ngân sách. Bạn có thể bấm Mở checkout (Mock) để tiếp tục.",
+        `Đã xác nhận điều khoản và cấp quyền tạm giữ ngân sách. Bạn có thể bấm “${checkoutLabel}” để tiếp tục.`,
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -245,13 +247,13 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       setStatusNotice(
         simulateTimeout
           ? "Cổng thanh toán gặp timeout giả lập -> trạng thái UNKNOWN. Ngân sách đang tạm giữ để đối soát."
-          : "Đã mở checkout (Mock) -> trạng thái CHECKOUT_PENDING. Chờ sự kiện đối soát từ Guardian.",
+          : `Guardian trả trạng thái ${updatedPayment.state} sau yêu cầu checkout.`,
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
         setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
       } else {
-        setErrorMsg("Không thể mở checkout (Mock).");
+        setErrorMsg("Không thể mở checkout.");
       }
     } finally {
       setActionBusy(false);
@@ -276,18 +278,15 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
       });
       setPaymentStatus(updated);
       setProposal((prev) => (prev ? { ...prev, state: updated.state } : prev));
+      const outcome = paymentOutcome(updated);
       await queryClient.invalidateQueries({ queryKey: ["finance"] });
-      if (updated.state === "PAID" || targetState === "PAID") {
+      if (outcome.settled) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["personal"] }),
           queryClient.invalidateQueries({ queryKey: ["sales"] }),
         ]);
       }
-      setStatusNotice(
-        targetState === "PAID"
-          ? `Guardian đã đối soát sự kiện thanh toán thành công (PAID) · Biên lai ${updated.receipt_ref || ""}.`
-          : `Đã cập nhật trạng thái thanh toán từ sự kiện đối soát: ${updated.state}.`,
-      );
+      setStatusNotice(outcome.message);
     } catch (err) {
       if (err instanceof ApiClientError) {
         setErrorMsg(`${err.message} (Mã: ${err.code}, Req: ${err.request_id})`);
@@ -473,7 +472,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
           <p className="text-xs text-secondary">
             Ảnh chụp điều khoản bất biến từ máy chủ · Tách biệt hoàn toàn bước{" "}
             <strong>Xác nhận điều khoản</strong> và{" "}
-            <strong>Mở checkout (Mock)</strong>.
+            <strong>{checkoutLabel}</strong>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -789,7 +788,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
               <CardTitle>Hành động tách biệt (Anti-Dark-Pattern)</CardTitle>
               <CardDescription>
                 Bước 1 xác nhận điều khoản bất biến; Bước 2 mở cổng checkout
-                (Mock) riêng biệt.
+                riêng biệt.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 text-xs">
@@ -841,16 +840,13 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                     onClick={() => void handleCheckout(false)}
                   >
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                    <span>Mở checkout (Mock)</span>
+                    <span>{checkoutLabel}</span>
                   </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!canInitiateCheckout}
-                    onClick={() => void handleCheckout(true)}
-                  >
-                    <span>Giả lập Timeout → UNKNOWN</span>
-                  </Button>
+                  {providerMode === "mock" && (
+                    <Button variant="outline" size="sm" disabled={!canInitiateCheckout} onClick={() => void handleCheckout(true)}>
+                      Giả lập Timeout → UNKNOWN
+                    </Button>
+                  )}
                 </div>
                 {authorizationId ? (
                   <p className="font-mono text-[11px] text-secondary">
@@ -990,7 +986,7 @@ export function PaymentReviewView({ proposalId }: PaymentReviewViewProps) {
                 <p className="text-secondary">
                   Chưa phát sinh giao dịch checkout. Sau khi bấm{" "}
                   <strong>Xác nhận điều khoản</strong> và{" "}
-                  <strong>Mở checkout (Mock)</strong>, trạng thái chuẩn sẽ hiển
+                  <strong>{checkoutLabel}</strong>, trạng thái chuẩn sẽ hiển
                   thị tại đây.
                 </p>
               )}

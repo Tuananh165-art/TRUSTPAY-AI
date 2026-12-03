@@ -102,3 +102,5 @@ $$;
 
 COMMENT ON VIEW public.v_m2_finance_summary IS
     'M2 read-only finance summary contract against M3 (0100+) budgets & ledger_entries. Returns zero-row typed stub until M3 tables exist.';
+
+GRANT SELECT ON TABLE public.v_m2_finance_summary TO trustpay_runtime;

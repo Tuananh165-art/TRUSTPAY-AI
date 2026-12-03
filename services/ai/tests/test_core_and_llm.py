@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import asyncio
 import hashlib
 import hmac
 import json
@@ -16,7 +17,10 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from hypothesis import given
 from hypothesis import strategies as st
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
+from app.core import auth
 from app.core.auth import get_request_context, resolve_request_context
 from app.core.config import Settings
 from app.core.contracts import (
@@ -55,10 +59,199 @@ def _make_hs256_jwt(payload: dict[str, object], secret: str) -> str:
 # --- A01: Config ---
 
 
+def test_mock_template_is_safe() -> None:
+    template = _REPO_ROOT / ".env.example"
+    values = {}
+    for line in template.read_text(encoding="utf-8").splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        key, separator, value = entry.partition("=")
+        assert separator, f"Invalid environment entry: {entry}"
+        values[key] = value
+
+    assert {
+        "APP_ENV": "development",
+        "PAYMENT_MODE": "mock",
+        "ENABLE_LIVE_PAYMENTS": "false",
+        "AI_PROVIDER_MODE": "mock",
+        "STORAGE_BACKEND": "memory",
+        "LANGSMITH_TRACING": "false",
+    }.items() <= values.items()
+    assert set(values) <= set(Settings.model_fields)
+    runtime = Settings(_env_file=template)
+    assert runtime.APP_ENV == "development"
+    assert runtime.PAYMENT_MODE == "mock"
+    assert runtime.ENABLE_LIVE_PAYMENTS is False
+    assert runtime.AI_PROVIDER_MODE == "mock"
+    assert runtime.STORAGE_BACKEND == "memory"
+    assert runtime.LANGSMITH_TRACING is False
+    assert runtime.ENABLE_TAVILY_SEARCH is False
+    assert all(
+        values.get(key) == ""
+        for key in (
+            "DEEPSEEK_API_KEY",
+            "GEMINI_API_KEY",
+            "TAVILY_API_KEY",
+            "LANGSMITH_API_KEY",
+            "DATABASE_URL",
+            "REDIS_URL",
+            "SUPABASE_URL",
+            "SUPABASE_ANON_KEY",
+            "SUPABASE_SERVICE_ROLE_KEY",
+            "SUPABASE_JWT_SECRET",
+        )
+    )
+
+
+def test_all_key_diagnostic_does_not_recommend_hosted_mode() -> None:
+    diagnostic = _REPO_ROOT / "tests" / "test_all_keys.py"
+    assert "AI_PROVIDER_MODE=hosted" not in diagnostic.read_text(encoding="utf-8")
+
+
 def test_config_rejects_live_payments() -> None:
     cfg = Settings(ENABLE_LIVE_PAYMENTS=True, _env_file=None)
     with pytest.raises(RuntimeError, match="ENABLE_LIVE_PAYMENTS=true"):
         cfg.assert_safe_startup()
+
+
+def test_reject_live_payment_mode_without_enable_flag() -> None:
+    cfg = Settings(PAYMENT_MODE="live", ENABLE_LIVE_PAYMENTS=False, _env_file=None)
+    with pytest.raises(RuntimeError, match="PAYMENT_MODE=live"):
+        cfg.assert_safe_startup()
+
+
+def test_postgres_mode_requires_dsn() -> None:
+    cfg = Settings(STORAGE_BACKEND="postgres", DATABASE_URL="", _env_file=None)
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        cfg.assert_safe_startup()
+
+
+def test_mock_does_not_initialize_cloud_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.main as app_main
+
+    def fail_if_initialized(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Tavily must not initialize in mock mode")
+
+    monkeypatch.setattr(app_main, "TavilyPublicSearchTool", fail_if_initialized)
+    cfg = Settings(
+        AI_PROVIDER_MODE="mock",
+        ENABLE_TAVILY_SEARCH=True,
+        TAVILY_API_KEY="not-a-real-key",
+        _env_file=None,
+    )
+    app_main.init_app_state(FastAPI(), cfg)
+
+
+@pytest.mark.asyncio
+async def test_upstash_readiness_requires_successful_ping() -> None:
+    from app.api.routes_health import _readiness_payload
+    from app.storage.cache import VersionedCache
+    from app.storage.memory_repo import MemoryRepository
+
+    class FakeUpstash:
+        def __init__(self, healthy: bool) -> None:
+            self.healthy = healthy
+        async def ping(self) -> bool:
+            return self.healthy
+        async def aclose(self) -> None:
+            pass
+
+    settings = Settings(REDIS_URL="", _env_file=None)
+    for healthy, expected in [(True, "verified:upstash_rest"), (False, "degraded:upstash_rest_unverified")]:
+        cache = VersionedCache("upstash-rest", redis_client=FakeUpstash(healthy), backend="upstash_rest")
+        payload = await _readiness_payload(settings, MemoryRepository(seed=True), cache)
+        assert payload["dependencies"]["cache"] == expected
+
+    incomplete = Settings(AI_PROVIDER_MODE="real", REDIS_URL="", UPSTASH_REDIS_REST_URL="https://cache.example",
+                          UPSTASH_REDIS_REST_TOKEN="", _env_file=None)
+    payload = await _readiness_payload(incomplete, MemoryRepository(seed=True), VersionedCache(""))
+    assert payload["dependencies"]["upstash"] == "degraded:incomplete_config"
+    assert payload["degraded"] is True
+
+
+@pytest.mark.asyncio
+async def test_readiness_reports_effective_storage_and_unverified_providers() -> None:
+    from app.api.routes_health import _readiness_payload
+    from app.storage.memory_repo import MemoryRepository
+
+    class UnverifiedCache:
+        checked = False
+        backend = "redis"
+
+        async def health_check(self) -> bool:
+            self.checked = True
+            return False
+
+    settings = Settings(
+        AI_PROVIDER_MODE="real",
+        DEEPSEEK_API_KEY="configured-deepseek-placeholder",
+        GEMINI_API_KEY="configured-gemini-placeholder",
+        ENABLE_TAVILY_SEARCH=True,
+        TAVILY_API_KEY="configured-tavily-placeholder",
+        LANGSMITH_TRACING=True,
+        LANGSMITH_API_KEY="configured-langsmith-placeholder",
+        PAYMENT_MODE="sandbox",
+        STORAGE_BACKEND="postgres",
+        DATABASE_URL="postgresql://configured-placeholder/db",
+        REDIS_URL="redis://configured-placeholder/0",
+        _env_file=None,
+    )
+    cache = UnverifiedCache()
+    payload = await _readiness_payload(settings, MemoryRepository(), cache)  # type: ignore[arg-type]
+
+    assert payload["status"] == "degraded"
+    assert payload["storage_backend"] == "memory"
+    assert payload["storage_backend_configured"] == "postgres"
+    assert payload["dependencies"]["storage"] == "degraded:configured_postgres_effective_memory"
+    assert payload["dependencies"]["cache"] == "degraded:redis_unverified"
+    assert payload["dependencies"]["deepseek"] == "configured_unverified"
+    assert payload["dependencies"]["gemini"] == "configured_unverified"
+    assert payload["dependencies"]["tavily"] == "configured_unverified"
+    assert payload["dependencies"]["langsmith"] == "configured_unverified"
+    assert payload["dependencies"]["guardian"] == "configured_unverified"
+    assert cache.checked
+    response = json.dumps(payload)
+    for secret in (
+        "configured-deepseek-placeholder",
+        "configured-gemini-placeholder",
+        "configured-tavily-placeholder",
+        "configured-langsmith-placeholder",
+        "postgresql://configured-placeholder/db",
+        "redis://configured-placeholder/0",
+    ):
+        assert secret not in response
+
+
+@pytest.mark.asyncio
+async def test_redis_health_check_is_bounded() -> None:
+    import asyncio
+
+    from app.storage.cache import VersionedCache
+
+    class HealthyRedis:
+        async def ping(self) -> bool:
+            return True
+
+    assert await VersionedCache(
+        "redis://fixture", redis_client=HealthyRedis()
+    ).health_check()
+
+    class SlowRedis:
+        closed = False
+
+        async def ping(self) -> bool:
+            await asyncio.sleep(2)
+            return True
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    redis = SlowRedis()
+    cache = VersionedCache("redis://fixture", redis_client=redis)
+    assert await cache.health_check() is False
+    assert cache._redis_disabled
+    assert redis.closed
 
 
 def test_config_presence_report_never_leaks_secrets() -> None:
@@ -120,6 +313,257 @@ def test_auth_hs256_jwt_verification() -> None:
     # Tampered token must fail
     with pytest.raises(AuthError):
         resolve_request_context(authorization=f"Bearer {token}tamper", settings=cfg)
+
+
+def test_upstash_is_selected_only_in_real_mode() -> None:
+    from app.main import create_app
+    from app.storage.upstash import UpstashRestClient
+    settings = Settings(AI_PROVIDER_MODE="real", UPSTASH_REDIS_REST_URL="https://cache.example",
+                        UPSTASH_REDIS_REST_TOKEN="synthetic-token", _env_file=None)
+    app = create_app(settings)
+    assert isinstance(app.state.cache._redis, UpstashRestClient)
+    assert app.state.cache.backend == "upstash_rest"
+    offline = create_app(settings.model_copy(update={"AI_PROVIDER_MODE": "mock", "REDIS_URL": ""}))
+    assert offline.state.cache._redis is None
+    assert offline.state.cache.backend == "memory"
+
+
+def test_development_supabase_login_verifies_membership(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = Settings(APP_ENV="development", SUPABASE_URL="https://trustpay-fixture.supabase.co", _env_file=None)
+
+    async def verified(token: str, settings: Settings) -> dict[str, object]:
+        assert token == "signed-fixture"
+        return {"sub": "user-1", "app_metadata": {"tenant_id": "tenant-1"}}
+
+    class Repo:
+        async def get_membership(self, tenant_id: str, user_id: str):
+            return SimpleNamespace(tenant_id=tenant_id, user_id=user_id, role="personal", status="active")
+
+    monkeypatch.setattr(auth, "verify_supabase_jwt", verified)
+    app = FastAPI()
+    app.state.settings = cfg
+    app.state.repo = Repo()
+    register_exception_handlers(app)
+    from app.api.routes_auth import router as auth_router
+    app.include_router(auth_router)
+    result = TestClient(app).get("/api/v1/auth/session", headers={"Authorization": "Bearer signed-fixture"})
+    assert result.status_code == 200
+    assert result.json()["tenant_id"] == "tenant-1"
+
+
+def test_hosted_auth_requires_verified_membership(monkeypatch: pytest.MonkeyPatch) -> None:
+    local_cfg = Settings(APP_ENV="staging", _env_file=None)
+    with pytest.raises(AuthError):
+        resolve_request_context(
+            x_demo_token="demo-token-personal-a",
+            settings=local_cfg,
+        )
+
+    cfg = Settings(
+        APP_ENV="staging",
+        SUPABASE_URL="https://trustpay-fixture.supabase.co",
+        A2A_SHARED_SECRET="service-fixture-token",
+        _env_file=None,
+    )
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def b64url(value: bytes) -> str:
+        return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+    def make_token(
+        claims: dict[str, object],
+        kid: str = "fixture-key",
+        signing_key: rsa.RSAPrivateKey | None = None,
+    ) -> str:
+        header = {"alg": "RS256", "typ": "JWT", "kid": kid}
+        header_segment = b64url(json.dumps(header).encode())
+        payload_segment = b64url(json.dumps(claims).encode())
+        signing_input = f"{header_segment}.{payload_segment}".encode()
+        signature = (signing_key or private_key).sign(
+            signing_input,
+            padding.PKCS1v15(),
+            hashes.SHA256(),
+        )
+        return f"{header_segment}.{payload_segment}.{b64url(signature)}"
+
+    def jwks_for(key: rsa.RSAPrivateKey, kid: str) -> dict[str, object]:
+        numbers = key.public_key().public_numbers()
+        return {
+            "keys": [
+                {
+                    "kid": kid,
+                    "kty": "RSA",
+                    "use": "sig",
+                    "alg": "RS256",
+                    "n": b64url(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
+                    "e": b64url(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
+                }
+            ]
+        }
+
+    jwks = jwks_for(private_key, "fixture-key")
+    fetch_count = 0
+
+    async def fake_fetch(url: str) -> tuple[dict[str, object], int]:
+        nonlocal fetch_count
+        fetch_count += 1
+        assert url == "https://trustpay-fixture.supabase.co/auth/v1/.well-known/jwks.json"
+        return jwks, 600
+
+    monkeypatch.setattr(auth, "_fetch_supabase_jwks", fake_fetch)
+    auth._JWKS_CACHE.clear()
+    auth._JWKS_REFRESHED_AT.clear()
+
+    class MembershipFixture:
+        status = "active"
+
+        async def get_membership(self, tenant_id: str, user_id: str) -> SimpleNamespace:
+            assert (tenant_id, user_id) == ("tenant-a", "user-jwt-1")
+            return SimpleNamespace(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                status=self.status,
+                role="personal",
+            )
+
+    app = FastAPI()
+    app.state.settings = cfg
+    membership = MembershipFixture()
+    app.state.repo = membership
+    register_exception_handlers(app)
+    from app.api.routes_auth import router as auth_router
+
+    app.include_router(auth_router)
+
+    @app.get("/context")
+    async def context(ctx: RequestContext = Depends(get_request_context)) -> dict[str, str]:
+        return {"user_id": ctx.user_id, "tenant_id": ctx.tenant_id, "role": ctx.role}
+
+    client = TestClient(app)
+    issuer = "https://trustpay-fixture.supabase.co/auth/v1"
+
+    demo_rejected = client.get(
+        "/context",
+        headers={"X-Demo-Token": "demo-token-personal-a"},
+    )
+    assert demo_rejected.status_code == 401
+    assert fetch_count == 0
+
+    def claims(**overrides: object) -> dict[str, object]:
+        return {
+            "sub": "user-jwt-1",
+            "iss": issuer,
+            "aud": "authenticated",
+            "exp": int(time.time()) + 300,
+            "app_metadata": {"tenant_id": "tenant-a"},
+            "user_metadata": {"tenant_id": "tenant-b", "trustpay_role": "reviewer"},
+            "role": "service_role",
+            **overrides,
+        }
+
+    valid_token = make_token(claims())
+    response = client.get("/context", headers={"Authorization": f"Bearer {valid_token}"})
+    assert response.status_code == 200
+    assert response.json() == {"user_id": "user-jwt-1", "tenant_id": "tenant-a", "role": "personal"}
+    session = client.get("/api/v1/auth/session", headers={"Authorization": f"Bearer {valid_token}"})
+    assert session.status_code == 200
+    assert session.json() == {
+        "user_id": "user-jwt-1",
+        "tenant_id": "tenant-a",
+        "role": "personal",
+        "auth_source": "supabase_jwt",
+    }
+
+    for invalid_claims in (
+        claims(iss="https://attacker.invalid/auth/v1"),
+        claims(aud="anon"),
+        claims(exp=int(time.time()) - 1),
+        claims(exp=float("nan")),
+        claims(nbf=float("nan")),
+    ):
+        denied = client.get(
+            "/context",
+            headers={"Authorization": f"Bearer {make_token(invalid_claims)}"},
+        )
+        assert denied.status_code == 401
+
+    rotated_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwks = jwks_for(rotated_private_key, "rotated-key")
+    rotated_key_token = make_token(claims(), kid="rotated-key", signing_key=rotated_private_key)
+    accepted_rotated_key = client.get(
+        "/context",
+        headers={"Authorization": f"Bearer {rotated_key_token}"},
+    )
+    assert accepted_rotated_key.status_code == 200
+    assert fetch_count == 2  # cached verification plus one refresh for a rotated kid
+
+    unknown_kid = client.get(
+        "/context",
+        headers={
+            "Authorization": f"Bearer {make_token(claims(), kid='unknown-key', signing_key=rotated_private_key)}"
+        },
+    )
+    assert unknown_kid.status_code == 401
+    assert fetch_count == 2  # unknown kid cannot force repeated outbound JWKS refreshes
+
+    membership.status = "revoked"
+    revoked = client.get(
+        "/context",
+        headers={"Authorization": f"Bearer {rotated_key_token}"},
+    )
+    assert revoked.status_code == 401
+
+
+def test_hosted_auth_accepts_es256_jwks_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = Settings(
+        APP_ENV="staging",
+        SUPABASE_URL="https://trustpay-fixture.supabase.co",
+        _env_file=None,
+    )
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    public_numbers = private_key.public_key().public_numbers()
+
+    def b64url(value: bytes) -> str:
+        return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+    jwks = {
+        "keys": [
+            {
+                "kid": "ec-fixture-key",
+                "kty": "EC",
+                "crv": "P-256",
+                "use": "sig",
+                "alg": "ES256",
+                "x": b64url(public_numbers.x.to_bytes(32, "big")),
+                "y": b64url(public_numbers.y.to_bytes(32, "big")),
+            }
+        ]
+    }
+
+    async def fake_fetch(_url: str) -> tuple[dict[str, object], int]:
+        return jwks, 600
+
+    monkeypatch.setattr(auth, "_fetch_supabase_jwks", fake_fetch)
+    auth._JWKS_CACHE.clear()
+    auth._JWKS_REFRESHED_AT.clear()
+    header = b64url(json.dumps({"alg": "ES256", "kid": "ec-fixture-key"}).encode())
+    claims = b64url(
+        json.dumps(
+            {
+                "sub": "user-jwt-1",
+                "iss": "https://trustpay-fixture.supabase.co/auth/v1",
+                "aud": "authenticated",
+                "exp": int(time.time()) + 300,
+            }
+        ).encode()
+    )
+    signing_input = f"{header}.{claims}".encode()
+    der_signature = private_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
+    r, s = utils.decode_dss_signature(der_signature)
+    token = f"{header}.{claims}.{b64url(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
+
+    verified = asyncio.run(auth.verify_supabase_jwt(token, cfg))
+    assert verified["sub"] == "user-jwt-1"
 
 
 def test_auth_fastapi_ignores_body_identity() -> None:

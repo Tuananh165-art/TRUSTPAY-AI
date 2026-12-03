@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import {
   ApiClientError,
+  buildAuthHeaders,
   cleanupExpiredMedia,
   createMemory,
   deleteMemory,
@@ -193,12 +194,10 @@ export default function SettingsPage() {
     setNoticeMsg(null);
 
     try {
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (token.startsWith("demo-token-")) {
-        headers["X-Demo-Token"] = token;
-      } else {
-        headers.Authorization = `Bearer ${token}`;
-      }
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        ...buildAuthHeaders(token, "DELETE"),
+      };
       const resp = await fetch(`/api/v1/media/${encodeURIComponent(target)}`, {
         method: "DELETE",
         headers,
@@ -518,8 +517,8 @@ export default function SettingsPage() {
                 <span>Bảng sẵn sàng Provider & Hạ tầng (/api/v1/readyz)</span>
               </CardTitle>
               <CardDescription>
-                Chỉ hiển thị trạng thái kết nối và cờ hiện diện (boolean presence),
-                tuyệt đối không lộ API key hay secret.
+                Phân biệt mock, đã cấu hình nhưng chưa xác minh, và kết nối đã xác minh;
+                chỉ hiển thị cờ hiện diện, không lộ API key hay secret.
               </CardDescription>
             </div>
             {readiness ? (
@@ -550,10 +549,15 @@ export default function SettingsPage() {
                   </strong>
                 </div>
                 <div className="rounded-lg border border-subtle bg-elevated/50 p-2.5">
-                  <span className="text-secondary">Storage Backend:</span>{" "}
+                  <span className="text-secondary">Storage Backend đang dùng:</span>{" "}
                   <strong className="text-primary">
                     {readiness.storage_backend}
                   </strong>
+                  {readiness.storage_backend_configured ? (
+                    <span className="ml-2 text-secondary">
+                      (cấu hình: {readiness.storage_backend_configured})
+                    </span>
+                  ) : null}
                 </div>
               </div>
 
@@ -574,9 +578,7 @@ export default function SettingsPage() {
                           </td>
                           <td className="px-3 py-2">
                             <Badge
-                              variant={
-                                state.includes("degraded") ? "warn" : "pass"
-                              }
+                              variant={/degraded|unverified|missing/i.test(state) ? "warn" : "pass"}
                             >
                               {state}
                             </Badge>

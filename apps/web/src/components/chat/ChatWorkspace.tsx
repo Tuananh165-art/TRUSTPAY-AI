@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   AlertTriangle,
@@ -34,6 +35,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { AgentTimeline } from "@/components/chat/AgentTimeline";
+import { AssistantMessage } from "@/components/chat/AssistantMessage";
 import { CitationList } from "@/components/chat/CitationList";
 import { ShoppingCards } from "@/components/cards/ShoppingCards";
 import { FinancePanel } from "@/components/cards/FinancePanel";
@@ -46,11 +48,24 @@ import { QrLinkCard } from "@/components/cards/QrLinkCard";
 import { parseTransferCommand } from "@/lib/transfer-parser";
 import { formatVnd } from "@/lib/format";
 
-type SpeechRecognitionCtor = new () => any;
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+};
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === "undefined") return null;
-  const win = window as unknown as {
+  const win = window as typeof window & {
     SpeechRecognition?: SpeechRecognitionCtor;
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
@@ -95,6 +110,7 @@ const QUICK_CHIPS = [
 
 export function ChatWorkspace() {
   const { token, user, isAuthenticated, registerStreamCleanup } = useAuth();
+  const queryClient = useQueryClient();
   const [threadId, setThreadId] = useState<string | null>(null);
   const [inputText, setInputText] = useState("");
   const [pendingMediaIds, setPendingMediaIds] = useState<string[]>([]);
@@ -124,7 +140,7 @@ export function ChatWorkspace() {
 
   const unsubRef = useRef<(() => void) | null>(null);
   const lastQueryRef = useRef<string>("");
-  const voiceRecognitionRef = useRef<any>(null);
+  const voiceRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceSessionStartTextRef = useRef<string>("");
 
   const stopVoiceListening = () => {
@@ -166,7 +182,7 @@ export function ChatWorkspace() {
         setIsVoiceListening(true);
       };
 
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event) => {
         let fullTranscript = "";
         for (let i = 0; i < event.results.length; ++i) {
           const transcript = event.results[i][0]?.transcript || "";
@@ -180,7 +196,7 @@ export function ChatWorkspace() {
         }
       };
 
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event) => {
         if (event.error === "no-speech") return;
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
           alert("Vui lòng cho phép quyền truy cập Micro trên trình duyệt để nói trực tiếp.");
@@ -330,6 +346,7 @@ export function ChatWorkspace() {
         },
         onComplete: () => {
           setIsRunning(false);
+          void queryClient.invalidateQueries({ queryKey: ["personal", "tasks"] });
         },
       },
     );
@@ -347,9 +364,9 @@ export function ChatWorkspace() {
     setTurns((prev) => [
       ...prev,
       {
-        id: `transfer-success-${Date.now()}`,
+        id: `transfer-preview-${Date.now()}`,
         role: "assistant",
-        content: `Thanh toán thành công! Đã gửi lệnh chuyển tiền tổng cộng ${formatVnd(totalVnd)} cho: ${names}.\n• Cổng bảo mật: Guardian Trusted UI đã xác thực tính toàn vẹn.\n• Sổ chi tiêu: Đã cập nhật và ghi nhận giao dịch an toàn.`,
+        content: `Đã xác nhận nội dung xem trước ${formatVnd(totalVnd)} cho: ${names}. Chưa có lệnh chuyển tiền hoặc xác nhận thanh toán.`,
       },
     ]);
   };
@@ -394,7 +411,7 @@ export function ChatWorkspace() {
         nextTurns.push({
           id: `assistant-transfer-intent-${Date.now()}`,
           role: "assistant" as const,
-          content: `Tôi đã nhận diện yêu cầu chuyển tiền: "${message}".\nHệ thống đã tự động chuyển sang giao diện Hóa đơn chuyển tiền (Bill MoMo/ZaloPay style) với ${parsedBill.recipients.length} người nhận bên dưới. Bạn có thể kiểm tra thông tin, điều chỉnh số tiền từng người hoặc thêm/bớt người nhận trước khi xác nhận.`,
+          content: "Tôi đã chuẩn bị bản xem trước chuyển tiền. Bạn có thể rà soát người nhận và số tiền trong thẻ bên dưới.",
         });
       }
       return nextTurns;
@@ -513,16 +530,21 @@ export function ChatWorkspace() {
         aria-label="Không gian trò chuyện đa trợ lý"
         className="lg:col-span-8 flex flex-col gap-4 min-w-0"
       >
-        <Card>
-          <CardHeader className="py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Sparkles className="h-4 w-4 text-trust" aria-hidden="true" />
-                <span>Trợ lý Tài chính & Mua sắm Hợp nhất</span>
-              </CardTitle>
+        <Card className="overflow-hidden rounded-2xl shadow-sm">
+          <CardHeader className="bg-gradient-to-br from-trust/10 via-surface to-surface py-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-trust/15 text-trust">
+                  <Sparkles className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <CardTitle className="text-lg">Trợ lý TrustPay</CardTitle>
+                  <p className="mt-1 text-sm text-secondary">Mua sắm, quản lý ngân sách và chuẩn bị thanh toán.</p>
+                </div>
+              </div>
               <Badge variant="trust">{user.label}</Badge>
             </div>
-            <div className="flex overflow-x-auto no-scrollbar gap-1.5 pt-2 pb-1 scroll-smooth">
+            <div className="flex flex-wrap gap-2 pt-3">
               {QUICK_CHIPS.map((chip) => (
                 <button
                   key={chip.id}
@@ -557,8 +579,7 @@ export function ChatWorkspace() {
               </div>
             ) : null}
 
-            {/* Conversation Turns - MoMo style */}
-            <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+            <div className="min-w-0 space-y-5 py-2" role="log" aria-label="Cuộc trò chuyện">
               {turns.length === 0 ? (
                 <div className="rounded-2xl border border-subtle/60 bg-gradient-to-b from-elevated/70 to-surface/30 p-5 text-center space-y-2 shadow-xs my-2">
                   <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-trust/15 text-trust border border-trust/25 shadow-xs">
@@ -566,10 +587,10 @@ export function ChatWorkspace() {
                   </div>
                   <div className="space-y-1">
                     <p className="font-semibold text-sm sm:text-base text-primary">
-                      Xin chào, tôi có thể giúp gì cho bạn!
+                      Bạn muốn bắt đầu từ đâu?
                     </p>
                     <p className="text-xs text-secondary max-w-sm mx-auto">
-                      Tôi là Trợ lý AI hợp nhất — sẵn sàng tìm sản phẩm, kiểm tra ngân sách, quét VietQR hoặc chuyển tiền.
+                      Hỏi về một sản phẩm, kiểm tra ngân sách hoặc gửi hóa đơn để rà soát.
                     </p>
                   </div>
                 </div>
@@ -578,7 +599,7 @@ export function ChatWorkspace() {
                   <div
                     key={turn.id}
                     className={[
-                      "flex gap-2 items-end",
+                      "flex gap-2 items-start",
                       turn.role === "user" ? "justify-end" : "justify-start",
                     ].join(" ")}
                   >
@@ -589,21 +610,25 @@ export function ChatWorkspace() {
                     ) : null}
                     <div
                       className={[
-                        "px-4 py-2.5 text-sm leading-relaxed shadow-xs",
+                        "min-w-0 px-3 py-3 text-sm leading-relaxed sm:px-4",
                         turn.role === "user"
-                          ? "max-w-[85%] rounded-2xl rounded-br-xs bg-trust text-trust-fg"
-                          : "max-w-[90%] rounded-2xl rounded-bl-xs border border-subtle bg-elevated/90 text-primary",
+                          ? "max-w-[90%] rounded-2xl rounded-tr-sm bg-trust text-trust-fg"
+                          : "flex-1 rounded-2xl rounded-tl-sm border border-subtle bg-surface text-primary",
                       ].join(" ")}
                     >
                       {turn.degraded ? (
                         <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-status-warn">
                           <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
-                            Chế độ giảm cấp (DEGRADED) — chỉ hiển thị dữ liệu xác định.
+                            Một phần kết quả có giới hạn.
                           </span>
                         </div>
                       ) : null}
-                      <div className="whitespace-pre-wrap">{turn.content}</div>
+                      {turn.role === "assistant" ? (
+                        <AssistantMessage content={turn.content} />
+                      ) : (
+                        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.content}</div>
+                      )}
                     </div>
                   </div>
                 ))
@@ -646,7 +671,7 @@ export function ChatWorkspace() {
                 e.preventDefault();
                 void handleSendMessage();
               }}
-              className="space-y-2 border-t border-subtle pt-3"
+              className="space-y-2 rounded-2xl border border-subtle bg-elevated/60 p-3"
             >
               {pendingMediaIds.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -670,12 +695,12 @@ export function ChatWorkspace() {
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       void handleSendMessage();
                     }
                   }}
-                  className="min-h-[56px] flex-1 resize-none"
+                  className="min-h-[74px] flex-1 resize-y bg-surface"
                 />
                 <div className="flex sm:flex-col gap-2 justify-end">
                   <div className="flex gap-1.5">
@@ -751,6 +776,8 @@ export function ChatWorkspace() {
           events={events}
           agentResults={runState?.agent_results || []}
           isRunning={isRunning}
+          runStatus={runState?.status}
+          evaluation={runState?.evaluation}
         />
 
         {/* Contextual Payment Proposals */}
@@ -836,7 +863,7 @@ export function ChatWorkspace() {
               {
                 id: `qr-url-${Date.now()}`,
                 role: "assistant",
-                content: `Tôi đã nhận diện mã QR là liên kết Web: ${url}. Bạn có thể xem hoặc mở liên kết trên thẻ bên dưới. Hệ thống không chuyển sang giao diện thanh toán với liên kết thông thường.`,
+                content: "Tôi đã nhận diện mã QR là một URL chưa được xác minh. URL chỉ hiển thị để xem xét; hệ thống không tự mở, tra cứu hoặc dùng URL để thanh toán.",
               },
             ]);
           }

@@ -265,6 +265,8 @@ def _extract_intents_from_signals(
             "quy dinh",
             "huong dan",
             "faq",
+            "tra cuu web cong khai",
+            "tim tren web cong khai",
             "la gi",
             "tai sao",
         )
@@ -479,9 +481,12 @@ async def build_validated_dag(
             router_model_id=decision.model_id,
         )
 
-    # Enforce max_tasks <= 5 prioritizing primary intents + finance + payment + personal
-    priority_order: list[DomainIntent] = ["shopping", "sales", "finance", "rag_faq", "payment", "personal"]
-    ordered_intents = [a for a in priority_order if a in intents][:MAX_DAG_TASKS]
+    # Reserve slots for business steps before adding ancillary FAQ retrieval.
+    priority_order: list[DomainIntent] = ["shopping", "sales", "finance", "payment", "personal", "rag_faq"]
+    selected = [a for a in priority_order if a in intents][:MAX_DAG_TASKS]
+    ordered_intents = [a for a in selected if a in _READ_AGENTS] + [
+        a for a in selected if a in _PROPOSE_AGENTS
+    ]
     if not ordered_intents:
         ordered_intents = ["rag_faq"]
 

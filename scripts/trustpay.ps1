@@ -18,7 +18,10 @@ param(
     [ValidateSet("setup", "dev", "seed", "test", "test-security", "eval", "demo", "down", "help")]
     [string]$Command = "help",
     [switch]$SkipBrowserInstall,
-    [switch]$NoStart
+    [switch]$NoStart,
+    [ValidateRange(1,65535)][int]$AiPort = 8001,
+    [ValidateRange(1,65535)][int]$SalesPort = 8002,
+    [ValidateRange(1,65535)][int]$WebPort = 3000
 )
 
 Set-StrictMode -Version Latest
@@ -28,18 +31,35 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $AiDir = Join-Path $RepoRoot "services\ai"
 $WebDir = Join-Path $RepoRoot "apps\web"
 
-# Derive cache and runtime directories dynamically so the project can run on any drive
+# Keep generated state in an ignored workspace cache unless an explicit cache root is supplied.
 $DefaultCacheDir = if ($env:TRUSTPAY_CACHE_DIR) {
-    $env:TRUSTPAY_CACHE_DIR
+    [System.IO.Path]::GetFullPath($env:TRUSTPAY_CACHE_DIR)
 } else {
     Join-Path $RepoRoot ".cache"
 }
 
-$RuntimeDir = Join-Path $DefaultCacheDir "trustpay-runtime"
+$RuntimeDir = Join-Path $DefaultCacheDir 'trustpay-runtime'
 New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
-$PidFile = Join-Path $RuntimeDir "pids.json"
+$PidFile = Join-Path $RuntimeDir 'pids.json'
+
+function Get-LocalModeValue {
+    param([string]$Name)
+
+    $envPath = Join-Path $RepoRoot '.env'
+    if (-not (Test-Path -LiteralPath $envPath)) { return $null }
+    $pattern = '^\s*' + [regex]::Escape($Name) + '\s*=(.*)$'
+    $match = Select-String -LiteralPath $envPath -Pattern $pattern | Select-Object -Last 1
+    if (-not $match) { return $null }
+    $value = $match.Matches[0].Groups[1].Value.Trim()
+    if ($value.Length -ge 2 -and (($value[0] -eq '"' -and $value[-1] -eq '"') -or ($value[0] -eq "'" -and $value[-1] -eq "'"))) {
+        $value = $value.Substring(1, $value.Length - 2)
+    }
+    return $value
+}
 
 function Set-SafeEnv {
+    param([switch]$ForceMock)
+
     $binDir = Join-Path $DefaultCacheDir "bin"
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
@@ -77,20 +97,41 @@ function Set-SafeEnv {
         }
     }
 
-    if (-not $env:UV_CACHE_DIR) { $env:UV_CACHE_DIR = Join-Path $DefaultCacheDir "uv" }
-    if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $DefaultCacheDir "ms-playwright" }
+    if (-not $env:UV_CACHE_DIR) { $env:UV_CACHE_DIR = Join-Path $DefaultCacheDir 'uv' }
+    if (-not $env:PLAYWRIGHT_BROWSERS_PATH) { $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $DefaultCacheDir 'ms-playwright' }
+    if (-not $env:PADDLE_PDX_CACHE_HOME) { $env:PADDLE_PDX_CACHE_HOME = Join-Path $DefaultCacheDir 'paddlex' }
     New-Item -ItemType Directory -Force -Path $env:UV_CACHE_DIR | Out-Null
     New-Item -ItemType Directory -Force -Path $env:PLAYWRIGHT_BROWSERS_PATH | Out-Null
-    if (-not $env:APP_ENV) { $env:APP_ENV = "development" }
-    if (-not $env:PAYMENT_MODE) { $env:PAYMENT_MODE = "mock" }
-    if (-not $env:ENABLE_LIVE_PAYMENTS) { $env:ENABLE_LIVE_PAYMENTS = "false" }
-    if (-not $env:AI_PROVIDER_MODE) { $env:AI_PROVIDER_MODE = "mock" }
-    if (-not $env:STORAGE_BACKEND) { $env:STORAGE_BACKEND = "memory" }
-    if (-not $env:LANGSMITH_TRACING) { $env:LANGSMITH_TRACING = "false" }
-    if (-not $env:A2A_SHARED_SECRET) { $env:A2A_SHARED_SECRET = "dev-a2a-shared-secret-change-me" }
-    if (-not $env:A2A_SALES_URL) { $env:A2A_SALES_URL = "http://127.0.0.1:8002" }
-    if (-not $env:A2A_TRUSTED_PEERS) { $env:A2A_TRUSTED_PEERS = "http://127.0.0.1:8002" }
-    if (-not $env:AI_SERVICE_URL) { $env:AI_SERVICE_URL = "http://127.0.0.1:8001" }
+    New-Item -ItemType Directory -Force -Path $env:PADDLE_PDX_CACHE_HOME | Out-Null
+    $forceSafe = $ForceMock -or ($env:CI -match '^(1|true|yes)$')
+    $modeDefaults = [ordered]@{
+        APP_ENV = 'development'
+        PAYMENT_MODE = 'mock'
+        ENABLE_LIVE_PAYMENTS = 'false'
+        AI_PROVIDER_MODE = 'mock'
+        STORAGE_BACKEND = 'memory'
+        LANGSMITH_TRACING = 'false'
+        ENABLE_TAVILY_SEARCH = 'false'
+    }
+    foreach ($name in $modeDefaults.Keys) {
+        $value = if ($forceSafe) { $modeDefaults[$name] } else { [Environment]::GetEnvironmentVariable($name, 'Process') }
+        if ([string]::IsNullOrWhiteSpace($value)) { $value = Get-LocalModeValue $name }
+        if ([string]::IsNullOrWhiteSpace($value)) { $value = $modeDefaults[$name] }
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+    $env:NEXT_PUBLIC_TRUSTPAY_PROFILE = if ($env:APP_ENV -in @('development', 'test')) { 'demo' } else { 'hosted' }
+    $serviceDefaults = [ordered]@{
+        A2A_SHARED_SECRET = 'dev-a2a-shared-secret-change-me'
+        A2A_SALES_URL = 'http://127.0.0.1:8002'
+        A2A_TRUSTED_PEERS = 'http://127.0.0.1:8002'
+        AI_SERVICE_URL = 'http://127.0.0.1:8001'
+    }
+    foreach ($name in $serviceDefaults.Keys) {
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if ([string]::IsNullOrWhiteSpace($value)) { $value = Get-LocalModeValue $name }
+        if ([string]::IsNullOrWhiteSpace($value)) { $value = $serviceDefaults[$name] }
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
 }
 
 function Assert-Tooling {
@@ -152,9 +193,15 @@ function Stop-TrackedProcesses {
     if (Test-Path $PidFile) {
         try {
             $data = Get-Content $PidFile -Raw | ConvertFrom-Json
-            foreach ($procId in @($data.sales_a2a, $data.ai, $data.web)) {
-                if ($procId) {
-                    Stop-Process -Id ([int]$procId) -Force -ErrorAction SilentlyContinue
+            foreach ($name in @('sales_a2a', 'ai', 'web')) {
+                $entry = $data.PSObject.Properties[$name]
+                if (-not $entry -or $entry.Value -isnot [PSCustomObject]) { continue }
+                $record = $entry.Value
+                if ($record.PSObject.Properties['id'] -and $record.PSObject.Properties['started_at']) {
+                    $process = Get-Process -Id ([int]$record.id) -ErrorAction SilentlyContinue
+                    if ($process -and $process.StartTime.ToUniversalTime().ToString('o') -eq $record.started_at) {
+                        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                    }
                 }
             }
         }
@@ -164,49 +211,56 @@ function Stop-TrackedProcesses {
         Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
     }
 
-    foreach ($port in @(8002, 8001, 3000)) {
-        try {
-            $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-            foreach ($c in $conns) {
-                if ($c.OwningProcess -gt 0) {
-                    Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
-                }
-            }
-        }
-        catch {
-            # Ignore if Get-NetTCPConnection has no matches
-        }
-    }
-    Write-Host "[trustpay] All local ports (8002, 8001, 3000) cleaned up." -ForegroundColor Green
+    Write-Host "[trustpay] Tracked processes stopped when identity matched." -ForegroundColor Green
 }
 
 function Start-LocalStack {
     Set-SafeEnv
     Assert-Tooling
     Ensure-EnvFile
-    Stop-TrackedProcesses
+    if (@($SalesPort, $AiPort, $WebPort | Select-Object -Unique).Count -ne 3) {
+        throw 'Sales, AI and web ports must be distinct.'
+    }
+    if ($SalesPort -ne 8002) {
+        $env:A2A_SALES_URL = "http://127.0.0.1:$SalesPort"
+        $env:A2A_TRUSTED_PEERS = $env:A2A_SALES_URL
+    }
+    if ($AiPort -ne 8001) { $env:AI_SERVICE_URL = "http://127.0.0.1:$AiPort" }
+    foreach ($port in @($SalesPort, $AiPort, $WebPort)) {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+        try { $listener.Start() }
+        catch { throw "Port $port cannot be bound. Stop its owner or use another profile." }
+        finally { $listener.Stop() }
+    }
 
-    $uvExe = (Get-Command uv -ErrorAction Stop).Source
+    $pythonExe = Join-Path $AiDir '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $pythonExe)) { throw 'Python venv missing. Run setup first.' }
     $nodeExe = (Get-Command node -ErrorAction Stop).Source
     $nextBin = Join-Path $WebDir "node_modules\next\dist\bin\next"
     $logDir = Join-Path $RuntimeDir "logs"
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    $started = @{}
+    try {
 
-    Write-Host "==> Starting Sales A2A Server (:8002)..." -ForegroundColor Cyan
-    $salesProc = Start-Process -FilePath $uvExe `
-        -ArgumentList "run --project `"$AiDir`" python -m app.sales_a2a_server" `
+    Write-Host "==> Starting Sales A2A Server (:$SalesPort)..." -ForegroundColor Cyan
+    $salesProc = Start-Process -FilePath $pythonExe `
+        -ArgumentList "-m app.sales_a2a_server --port $SalesPort" `
         -WorkingDirectory $AiDir `
         -RedirectStandardOutput (Join-Path $logDir "sales_a2a.out.log") `
         -RedirectStandardError (Join-Path $logDir "sales_a2a.err.log") `
         -PassThru -WindowStyle Hidden
+    $started.sales_a2a = @{ id = $salesProc.Id; started_at = $salesProc.StartTime.ToUniversalTime().ToString('o') }
+    $started | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
 
-    Write-Host "==> Starting AI Orchestrator FastAPI (:8001)..." -ForegroundColor Cyan
-    $aiProc = Start-Process -FilePath $uvExe `
-        -ArgumentList "run --project `"$AiDir`" uvicorn app.main:app --host 127.0.0.1 --port 8001" `
+    Write-Host "==> Starting AI Orchestrator FastAPI (:$AiPort)..." -ForegroundColor Cyan
+    $aiProc = Start-Process -FilePath $pythonExe `
+        -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port $AiPort" `
         -WorkingDirectory $AiDir `
         -RedirectStandardOutput (Join-Path $logDir "ai.out.log") `
         -RedirectStandardError (Join-Path $logDir "ai.err.log") `
         -PassThru -WindowStyle Hidden
+    $started.ai = @{ id = $aiProc.Id; started_at = $aiProc.StartTime.ToUniversalTime().ToString('o') }
+    $started | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
 
     if (-not (Test-Path (Join-Path $WebDir "node_modules\next"))) {
         Invoke-Checked -Label "Installing workspace Node dependencies via pnpm" -WorkDir $RepoRoot -Action {
@@ -214,48 +268,55 @@ function Start-LocalStack {
         }
     }
 
-    if (-not (Test-Path (Join-Path $WebDir ".next\BUILD_ID"))) {
-        Invoke-Checked -Label "Building Next.js production bundle" -WorkDir $WebDir -Action {
-            & pnpm build
+    foreach ($name in @('SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_ANON_KEY')) {
+        if (-not [Environment]::GetEnvironmentVariable($name, 'Process')) {
+            $value = Get-LocalModeValue $name
+            if ($value) { [Environment]::SetEnvironmentVariable($name, $value, 'Process') }
         }
     }
 
-    Write-Host "==> Starting Next.js Web Shell (:3000)..." -ForegroundColor Cyan
+    Write-Host "==> Starting Next.js Web Shell (:$WebPort)..." -ForegroundColor Cyan
     $webProc = Start-Process -FilePath $nodeExe `
-        -ArgumentList "`"$nextBin`" start --port 3000 --hostname 127.0.0.1" `
+        -ArgumentList "`"$nextBin`" dev --port $WebPort --hostname 127.0.0.1" `
         -WorkingDirectory $WebDir `
         -RedirectStandardOutput (Join-Path $logDir "web.out.log") `
         -RedirectStandardError (Join-Path $logDir "web.err.log") `
         -PassThru -WindowStyle Hidden
+    $started.web = @{ id = $webProc.Id; started_at = $webProc.StartTime.ToUniversalTime().ToString('o') }
+    $started | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
 
-    @{
-        sales_a2a = $salesProc.Id
-        ai = $aiProc.Id
-        web = $webProc.Id
-        started_at = (Get-Date).ToString("o")
-    } | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8
-
-    if (-not (Wait-HttpOk -Url "http://127.0.0.1:8002/healthz" -TimeoutSeconds 30)) {
+    if (-not (Wait-HttpOk -Url "http://127.0.0.1:$SalesPort/healthz" -TimeoutSeconds 30)) {
         Stop-TrackedProcesses
         throw "Sales A2A server failed to become healthy on :8002"
     }
-    if (-not (Wait-HttpOk -Url "http://127.0.0.1:8001/api/v1/healthz" -TimeoutSeconds 30)) {
+    if (-not (Wait-HttpOk -Url "http://127.0.0.1:$AiPort/api/v1/healthz" -TimeoutSeconds 30)) {
         Stop-TrackedProcesses
         throw "AI service failed to become healthy on :8001"
     }
-    if (-not (Wait-HttpOk -Url "http://127.0.0.1:3000/login" -TimeoutSeconds 45)) {
+    if (-not (Wait-HttpOk -Url "http://127.0.0.1:$WebPort/login" -TimeoutSeconds 45)) {
         Stop-TrackedProcesses
         throw "Web app failed to become healthy on :3000"
     }
 
+    foreach ($process in @($salesProc, $aiProc, $webProc)) {
+        if (-not (Get-Process -Id $process.Id -ErrorAction SilentlyContinue)) {
+            Stop-TrackedProcesses
+            throw 'A started process exited before readiness; check local logs.'
+        }
+    }
+
     Write-Host "[trustpay] Local stack READY:" -ForegroundColor Green
-    Write-Host "  - Sales A2A : http://127.0.0.1:8002/healthz (PID $($salesProc.Id))"
-    Write-Host "  - AI Core   : http://127.0.0.1:8001/api/v1/healthz (PID $($aiProc.Id))"
-    Write-Host "  - Web Shell : http://127.0.0.1:3000/login (PID $($webProc.Id))"
+    Write-Host "  - Sales A2A : http://127.0.0.1:$SalesPort/healthz (PID $($salesProc.Id))"
+    Write-Host "  - AI Core   : http://127.0.0.1:$AiPort/api/v1/healthz (PID $($aiProc.Id))"
+    Write-Host "  - Web Shell : http://127.0.0.1:$WebPort/login (PID $($webProc.Id))"
+    } catch {
+        Stop-TrackedProcesses
+        throw
+    }
 }
 
 function Invoke-Seed {
-    Set-SafeEnv
+    Set-SafeEnv -ForceMock
     Assert-Tooling
     Invoke-Checked -Label "Verifying seeded MemoryRepository & worked_example.json" -WorkDir $RepoRoot -Action {
         uv run --project $AiDir python scripts/seed/seed_data.py --mode memory --verify-only
@@ -266,7 +327,7 @@ function Invoke-Seed {
 }
 
 function Invoke-TestSecurity {
-    Set-SafeEnv
+    Set-SafeEnv -ForceMock
     Assert-Tooling
     $securityTests = @(
         "tests/test_contracts_fixtures.py",
@@ -303,14 +364,16 @@ function Invoke-TestSecurity {
     }
 }
 
-Set-SafeEnv
+if ($Command -ne 'help') {
+    Set-SafeEnv -ForceMock:($Command -in @('seed', 'test', 'test-security', 'eval', 'demo'))
+}
 
 switch ($Command) {
     "setup" {
         Assert-Tooling
         Ensure-EnvFile
         Invoke-Checked -Label "Syncing Python venv (services/ai/.venv) via uv" -WorkDir $RepoRoot -Action {
-            uv sync --project $AiDir
+            uv sync --locked --project $AiDir
         }
         Invoke-Checked -Label "Installing workspace Node dependencies via pnpm" -WorkDir $RepoRoot -Action {
             pnpm install
@@ -330,14 +393,14 @@ switch ($Command) {
     }
     "test" {
         Assert-Tooling
-        Invoke-Checked -Label "Running backend pytest suite" -WorkDir $AiDir -Action {
-            uv run --project $AiDir pytest -v
+        Invoke-Checked -Label "Running backend mock pytest suite" -WorkDir $AiDir -Action {
+            uv run --locked --project $AiDir pytest -v -m "not integration and not media_cpu"
         }
         Invoke-Checked -Label "Running frontend TypeScript typecheck" -WorkDir $WebDir -Action {
-            pnpm tsc --noEmit
+            pnpm run typecheck
         }
         Invoke-Checked -Label "Running frontend Vitest unit tests" -WorkDir $WebDir -Action {
-            pnpm test -- --run
+            pnpm test
         }
         Invoke-Checked -Label "Building Next.js production bundle" -WorkDir $WebDir -Action {
             pnpm build

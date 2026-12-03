@@ -44,5 +44,5 @@
 | `503 UPSTREAM_UNAVAILABLE` in Next.js BFF | `services/ai` (`:8001`) not running | Run `.\scripts\trustpay.ps1 dev` or check `D:\antigravity\.cache\trustpay-runtime\logs\ai.err.log`. |
 | Port `3000` / `8001` / `8002` already in use | Previous dev process left running | Run `.\scripts\trustpay.ps1 down`. |
 | `409 STALE_VERSION` / `TERMS_CHANGED` on approval | Quote or proposal version updated after page load | Click **Tải lại snapshot** in `/review/[proposalId]` or create a new proposal from Workspace. |
-| `410 MEDIA_EXPIRED` on `/media/{id}` | Media exceeded 24h TTL (`MEDIA_RETENTION_HOURS=24`) or was deleted | Re-upload audio/image; expired assets are intentionally purged (`T28`). |
+| `410 MEDIA_EXPIRED` on `/media/{id}` | Media exceeded the 24h access TTL (`MEDIA_RETENTION_HOURS=24`) or was deleted | Re-upload audio/image. Physical object deletion retries after database/Storage recovery; see `docs/engineering/MEDIA_RETENTION_POLICY.md` for the outage limit. |
 | `docker info` engine offline | Docker Desktop not started | Use default `STORAGE_BACKEND=memory` (zero-Docker mode with full seed & ACL parity). |

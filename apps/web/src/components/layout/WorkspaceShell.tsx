@@ -61,13 +61,17 @@ const NAV_ITEMS: NavItem[] = [
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, token, isAuthenticated, loginWithDemoToken, logout } = useAuth();
+  const { user, token, isAuthenticated, isLoading, loginWithDemoToken, logout } = useAuth();
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
     const isDark = document.documentElement.classList.contains("dark");
     setDark(isDark);
   }, []);
+
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated && pathname !== "/login") router.replace("/login");
+  }, [isAuthenticated, isLoading, pathname, router]);
 
   const toggleTheme = () => {
     const next = !dark;
@@ -77,8 +81,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   const handlePersonaChange = (nextToken: string) => {
     if (!nextToken) return;
-    loginWithDemoToken(nextToken);
+    void loginWithDemoToken(nextToken);
   };
+
+  const showDemoControls =
+    process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE === "demo" &&
+    user?.auth_source === "demo_session";
 
   const handleLogout = () => {
     logout();
@@ -148,11 +156,11 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
                     <UserCheck className="h-3.5 w-3.5 text-trust" aria-hidden="true" />
-                    Phiên demo
+                    {user.auth_source === "demo_session" ? "Phiên demo" : "Phiên đã xác minh"}
                   </span>
                   <Badge variant="neutral">{user.tenant_id}</Badge>
                 </div>
-                <label className="block">
+                {showDemoControls ? <label className="block">
                   <span className="sr-only">Chuyển đổi tài khoản demo</span>
                   <select
                     aria-label="Chuyển đổi tài khoản demo"
@@ -166,7 +174,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label> : null}
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <Button
                     variant="ghost"
@@ -196,7 +204,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 href="/login"
                 className="flex w-full items-center justify-center rounded-lg bg-trust px-3 py-2 text-sm font-medium text-trust-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                Đăng nhập Demo
+                {process.env.NEXT_PUBLIC_TRUSTPAY_PROFILE === "demo" ? "Đăng nhập Demo" : "Đăng nhập"}
               </Link>
             )}
           </div>
@@ -213,7 +221,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               <span className="text-sm font-bold text-primary">TRUSTPAY AI</span>
             </div>
             <div className="flex items-center gap-1.5">
-              {isAuthenticated ? (
+              {showDemoControls ? (
                 <select
                   aria-label="Chuyển đổi tài khoản demo"
                   value={token || ""}

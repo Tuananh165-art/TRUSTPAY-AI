@@ -7,6 +7,7 @@ import unicodedata
 import pytest
 
 from app.core.contracts import RequestContext
+from app.llm.base import EmbeddingResult
 from app.llm.mock_providers import MockLLMProvider
 from app.rag.ingestion import (
     IngestionService,
@@ -18,6 +19,24 @@ from app.rag.ingestion import (
 from app.rag.retrieval import HybridRetriever
 from app.storage.cache import VersionedCache
 from app.storage.memory_repo import MemoryRepository
+
+
+class _RevisionEmbedder:
+    def __init__(self, model_id: str, provider_mode: str) -> None:
+        self.model_id = model_id
+        self.provider_mode = provider_mode
+
+    @property
+    def embedding_revision(self) -> str:
+        return f"{self.provider_mode}:{self.model_id}"
+
+    async def embed_texts(self, texts: list[str]) -> EmbeddingResult:
+        return EmbeddingResult(
+            vectors=[[1.0] + [0.0] * 767 for _ in texts],
+            dimensions=768,
+            model_id=self.model_id,
+            provider_mode=self.provider_mode,
+        )
 
 
 def test_unicode_nfc_and_vietnamese_unaccent_folding() -> None:
@@ -131,3 +150,64 @@ async def test_tenant_a_vs_b_rag_acl_isolation_t05(
         tenant_a_ctx, "Biên lợi nhuận bí mật TechShop", retrieve_mode="hybrid_rerank", use_cache=False
     )
     assert all(rh.hit.document_id != "doc-merchant-private-margin" for rh in resp_personal.hits)
+
+
+@pytest.mark.asyncio
+async def test_mixed_embedding_revision_cannot_publish_or_rank(
+    tenant_a_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    real_embedder = _RevisionEmbedder("gemini-embedding-001", "real")
+    mock_embedder = _RevisionEmbedder("mock-hash-embed-v1", "mock")
+    content = "Revision canary warranty policy for tenant A."
+    await IngestionService(repo, real_embedder).ingest_document(
+        tenant_id=tenant_a_ctx.tenant_id,
+        owner_id=tenant_a_ctx.user_id,
+        doc_id="doc-real-embedding-revision",
+        title="Real revision fixture",
+        content=content,
+        namespace="private_user",
+        visibility="private",
+    )
+    await IngestionService(repo, mock_embedder).ingest_document(
+        tenant_id=tenant_a_ctx.tenant_id,
+        owner_id=tenant_a_ctx.user_id,
+        doc_id="doc-mock-fallback-revision",
+        title="Mock fallback revision fixture",
+        content=content,
+        namespace="private_user",
+        visibility="private",
+    )
+
+    real_response = await HybridRetriever(repo, real_embedder).retrieve(
+        tenant_a_ctx,
+        "revision canary warranty policy",
+        retrieve_mode="hybrid",
+        namespaces=["private_user"],
+        include_public=False,
+        use_cache=False,
+    )
+    assert {hit.hit.document_id for hit in real_response.hits} == {
+        "doc-real-embedding-revision"
+    }
+    assert real_response.fallback_reason is None
+
+    unmatched_response = await HybridRetriever(
+        repo, _RevisionEmbedder("unavailable-model", "real")
+    ).retrieve(
+        tenant_a_ctx,
+        "revision canary warranty policy",
+        retrieve_mode="hybrid",
+        namespaces=["private_user"],
+        include_public=False,
+        use_cache=False,
+    )
+    assert {hit.hit.document_id for hit in unmatched_response.hits} == {
+        "doc-real-embedding-revision",
+        "doc-mock-fallback-revision",
+    }
+    assert unmatched_response.fallback_reason == "embedding_revision_unavailable_sparse_only"
+    assert all(
+        hit.rerank_mode_used == "sparse_revision_fallback"
+        for hit in unmatched_response.hits
+    )

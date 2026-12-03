@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app.core.config import Settings
 from app.media.ocr import InvoiceOCRService
 from app.media.qr import VietQRParser, build_vietqr_payload, compute_emvco_crc16
 from app.media.stt import VietnameseSTTService, normalize_vietnamese_spoken_text
@@ -46,6 +49,29 @@ def test_audio_wav_magic_bytes_and_duration_validation_t06() -> None:
     assert getattr(exc_dur.value, "code", None) == "AUDIO_TOO_LONG"
 
 
+def test_qr_only_upload_skips_ocr_and_decodes_manual_payload(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_if_called(*args: object, **kwargs: object) -> None:
+        raise AssertionError("QR-only upload must not initialize OCR")
+
+    monkeypatch.setattr(InvoiceOCRService, "extract_invoice_async", fail_if_called)
+    payload = build_vietqr_payload(amount_vnd=999_000, order_ref="QR-ONLY-1")
+    response = client.post(
+        "/api/v1/media/image",
+        headers=TENANT_A_PERSONAL_HEADERS,
+        files={"file": ("qr-only.png", make_png_with_exif_and_text(), "image/png")},
+        data={"qr_only": "true", "qr_payload_override": payload},
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["vietqr"]["detected"] is True
+    assert body["vietqr"]["amount_vnd"] == 999_000
+    assert body["engine_mode"] == "unavailable"
+    assert body["ocr"]["amount_vnd"] is None
+
+
 def test_image_exif_stripping_removes_camera_and_gps_metadata() -> None:
     raw_jpeg = make_jpeg_with_exif()
     with Image.open(io.BytesIO(raw_jpeg)) as before:
@@ -59,6 +85,39 @@ def test_image_exif_stripping_removes_camera_and_gps_metadata() -> None:
         assert len(after.getexif()) == 0
     assert b"SecretCameraMake" not in sanitized.cleaned_bytes
     assert b"GPS-Tracker-Unit" not in sanitized.cleaned_bytes
+
+
+@pytest.mark.asyncio
+async def test_mock_ocr_never_calls_cloud_even_with_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(AI_PROVIDER_MODE="mock", GEMINI_API_KEY="synthetic-key", DEEPSEEK_API_KEY="synthetic-key", _env_file=None)
+    service = InvoiceOCRService(settings)
+    def blocked(*args, **kwargs):
+        raise AssertionError("mock mode must not call cloud providers")
+    async def blocked_async(*args, **kwargs):
+        raise AssertionError("mock mode must not call cloud providers")
+    monkeypatch.setattr(service, "_analyze_with_gemini_vision", blocked)
+    monkeypatch.setattr(service, "_parse_with_deepseek", blocked)
+    monkeypatch.setattr(service, "_parse_with_deepseek_async", blocked_async)
+    monkeypatch.setattr(service, "_run_paddleocr", lambda _: [("Tổng cộng: 999.000 đ", 0.99)])
+    image = make_png_with_exif_and_text()
+    result = service.extract_invoice(image, mime_type="image/png")
+    async_result = await service.extract_invoice_async(image, mime_type="image/png")
+    assert result.amount_vnd == 999_000
+    assert async_result.amount_vnd == 999_000
+    assert result.engine_mode == async_result.engine_mode == "paddleocr"
+
+
+@pytest.mark.asyncio
+async def test_ocr_failure_is_not_reported_as_successful_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = InvoiceOCRService(Settings(AI_PROVIDER_MODE="mock", _env_file=None))
+    monkeypatch.setattr(service, "_run_paddleocr", lambda _: None)
+    image = make_png_with_exif_and_text()
+    for result in [service.extract_invoice(image, mime_type="image/png"),
+                   await service.extract_invoice_async(image, mime_type="image/png")]:
+        assert result.engine_mode == "unavailable"
+        assert result.requires_user_review is True
+        assert result.amount_vnd is None
+        assert "OCR_UNAVAILABLE" in result.mismatch_warnings
 
 
 def test_vn_spoken_currency_normalization_and_stt_service() -> None:
@@ -76,6 +135,52 @@ def test_vn_spoken_currency_normalization_and_stt_service() -> None:
     assert res.amount_vnd_hint == 1_230_000
     assert res.trust_class == "UNTRUSTED_USER_MEDIA"
     assert res.requires_user_review is True
+
+
+@pytest.mark.media_cpu
+def test_cpu_transcription_of_vietnamese_fixture() -> None:
+    fixture = Path(__file__).parents[3] / "data" / "fixtures" / "media" / "vi_amount_1230000.wav"
+    assert fixture.is_file(), "sourced Vietnamese audio fixture is required for CPU STT evidence"
+
+    stt = VietnameseSTTService(
+        Settings(_env_file=None, AI_PROVIDER_MODE="real", STT_MODEL="base")
+    )
+    assert stt.has_faster_whisper
+    started = time.perf_counter()
+    result = stt.transcribe_audio(
+        fixture.read_bytes(), mime_type="audio/wav", filename=fixture.name
+    )
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    print(f"CPU_STT engine={result.engine_mode} latency_ms={latency_ms} transcript={result.raw_transcript!r}")
+
+    assert result.engine_mode == "faster-whisper", result.warnings
+    assert result.amount_vnd_hint == 1_230_000
+    assert result.requires_user_review is True
+    assert result.trust_class == "UNTRUSTED_USER_MEDIA"
+
+
+@pytest.mark.media_cpu
+def test_cpu_ocr_vietnamese_receipt_requires_edit_on_mismatch() -> None:
+    fixture = Path(__file__).parents[3] / "data" / "fixtures" / "media" / "vi_receipt_999000.png"
+    assert fixture.is_file(), "synthetic Vietnamese receipt fixture is required for CPU OCR evidence"
+
+    ocr = InvoiceOCRService(Settings(_env_file=None, AI_PROVIDER_MODE="real", OCR_LANG="vi"))
+    assert ocr.has_paddleocr
+    result = ocr.extract_invoice(
+        fixture.read_bytes(),
+        mime_type="image/png",
+        filename=fixture.name,
+        expected_amount_vnd=1_230_000,
+        expected_merchant="TechShop VN",
+    )
+
+    assert result.engine_mode == "paddleocr"
+    assert result.amount_vnd == 999_000
+    assert result.merchant_name == "TechShop VN"
+    assert result.invoice_date == "28/11/2026"
+    assert any("AMOUNT_MISMATCH" in warning for warning in result.mismatch_warnings)
+    assert result.requires_user_review is True
+    assert all(field.provenance == "ocr:paddleocr" for field in result.fields)
 
 
 def test_ocr_extraction_and_mismatch_warnings() -> None:

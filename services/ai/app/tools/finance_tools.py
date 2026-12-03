@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.core.contracts import AgentFact, AgentProposalRef, EvidenceRef, RequestContext
 from app.core.money import validate_vnd
@@ -26,8 +27,9 @@ async def get_ledger_summary(
     month: str | None = None,
 ) -> dict[str, Any]:
     """Return deterministic integer VND monthly/category totals and explicit empty_ledger flag."""
+    month_key = month or utc_now().astimezone(ZoneInfo(ctx.timezone)).strftime("%Y-%m")
     summary = await repo.get_finance_summary(
-        ctx.tenant_id, ctx.user_id, month_key=month
+        ctx.tenant_id, ctx.user_id, month_key=month_key
     )
     entries = await repo.list_ledger_entries(
         ctx.tenant_id, ctx.user_id, month_key=summary.month_key

@@ -82,10 +82,13 @@ async def stream_chat_run_events(
         except ValueError:
             pass
 
-    # Verify ownership before opening the stream so 403/404 are returned cleanly
-    run_manager.get_authorized_record(ctx, run_id)
+    # A restored run has canonical state but no in-memory event buffer; tell clients to GET it.
+    record = await run_manager.get_or_restore_record(ctx, run_id)
 
     async def _event_stream():
+        if record.resync_required:
+            yield ": resync_required\n\n"
+            return
         async for evt in run_manager.subscribe(ctx, run_id, cursor=effective_cursor):
             payload_json = json.dumps(evt.model_dump(mode="json"), ensure_ascii=False)
             yield f"id: {evt.cursor}\nevent: {evt.event_type}\ndata: {payload_json}\n\n"
@@ -97,6 +100,7 @@ async def stream_chat_run_events(
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
+            "X-TrustPay-Resync-Required": str(record.resync_required).lower(),
         },
     )
 

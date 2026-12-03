@@ -59,6 +59,13 @@ export function CitationList({
           {citations.map((ev) => {
             const trustMeta = TRUST_CLASS_LABELS[ev.trust_class];
             const isOpen = expandedId === ev.id;
+            let safeSourceUrl: string | null = null;
+            try {
+              const parsedUrl = new URL(ev.source_uri);
+              if (parsedUrl.protocol === "https:") safeSourceUrl = parsedUrl.href;
+            } catch {
+              // Non-URL evidence identifiers remain plain text.
+            }
             return (
               <div
                 key={ev.id}
@@ -95,7 +102,11 @@ export function CitationList({
                 </div>
 
                 <div className="text-[11px] text-secondary break-all">
-                  <span>Nguồn: {ev.source_uri}</span>
+                  <span>Nguồn: {safeSourceUrl ? (
+                    <a href={safeSourceUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                      {ev.source_uri}
+                    </a>
+                  ) : ev.source_uri}</span>
                   <span> · Phiên bản: {ev.document_version}</span>
                   <span> · Truy xuất: {formatDateTimeVN(ev.retrieved_at)}</span>
                 </div>

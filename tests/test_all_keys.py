@@ -38,7 +38,7 @@ def run_all() -> int:
 
     if deepseek_ok and gemini_ok:
         print("\n🎉 Chúc mừng! Cả 2 API Key đều hợp lệ và sẵn sàng phục vụ hệ thống.")
-        print("   Bạn có thể chuyển AI_PROVIDER_MODE=hosted trong .env để chạy model thật!\n")
+        print("   AI_PROVIDER_MODE chỉ nhận mock hoặc real; diagnostic này không tự đổi chế độ runtime.\n")
         return 0
     else:
         print("\n⚠️ Một hoặc nhiều API Key chưa cấu hình hoặc gặp lỗi.")

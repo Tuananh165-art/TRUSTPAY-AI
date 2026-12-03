@@ -628,6 +628,16 @@ class RepositoryPort(ABC):
 
     # --- Knowledge Documents & Chunks ---
     @abstractmethod
+    async def publish_knowledge_version(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        superseded_doc_ids: list[str],
+        doc: KnowledgeDocumentRecord,
+        chunks: list[KnowledgeChunkRecord],
+    ) -> int: ...
+
+    @abstractmethod
     async def upsert_knowledge_document(
         self, tenant_id: str, owner_id: str, doc: KnowledgeDocumentRecord
     ) -> KnowledgeDocumentRecord: ...
@@ -664,6 +674,8 @@ class RepositoryPort(ABC):
         *,
         query_text: str,
         query_embedding: list[float] | None = None,
+        embedding_revision: str | None = None,
+        sparse_only: bool = False,
         namespaces: list[str] | None = None,
         include_public: bool = True,
         dense_top_k: int = 20,

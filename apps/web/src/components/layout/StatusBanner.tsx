@@ -16,14 +16,8 @@ export function StatusBanner({ degradedOverride = false }: { degradedOverride?: 
     refetchInterval: 30_000,
   });
 
-  const paymentMode =
-    readiness?.payment_mode ||
-    (process.env.NEXT_PUBLIC_PAYMENT_MODE as "mock" | "sepay_sandbox" | undefined) ||
-    "mock";
-  const aiMode =
-    readiness?.ai_provider_mode ||
-    (process.env.NEXT_PUBLIC_AI_PROVIDER_MODE as "mock" | "live" | undefined) ||
-    "mock";
+  const paymentMode = readiness?.payment_mode;
+  const aiMode = readiness?.ai_provider_mode;
   const isDegraded = Boolean(degradedOverride || readiness?.degraded || isError);
 
   return (
@@ -33,13 +27,17 @@ export function StatusBanner({ degradedOverride = false }: { degradedOverride?: 
       className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-elevated/80 px-4 py-2 text-xs"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="warn">
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          {paymentMode === "mock" ? "DEMO · MOCK MODE" : "SANDBOX MODE"}
-        </Badge>
-        <Badge variant={aiMode === "mock" ? "neutral" : "trust"}>
-          AI: {aiMode === "mock" ? "Mô phỏng nội bộ (Mock)" : "Live Model"}
-        </Badge>
+        {paymentMode ? (
+          <Badge variant="warn">
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            {paymentMode === "mock" ? "DEMO · MOCK MODE" : "SANDBOX MODE"}
+          </Badge>
+        ) : null}
+        {aiMode ? (
+          <Badge variant={aiMode === "mock" ? "neutral" : "trust"}>
+            AI: {aiMode === "mock" ? "Mô phỏng nội bộ (Mock)" : "Cấu hình model thật"}
+          </Badge>
+        ) : null}
         {isDegraded ? (
           <Badge variant="danger">
             {isError ? (
@@ -50,6 +48,12 @@ export function StatusBanner({ degradedOverride = false }: { degradedOverride?: 
             DEGRADED
           </Badge>
         ) : null}
+        {isError || !readiness ? (
+          <Badge variant={isError ? "danger" : "neutral"}>
+            {isError ? <WifiOff className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+            {isError ? "API OFFLINE" : "Đang kiểm tra trạng thái"}
+          </Badge>
+        ) : null}
         {user ? (
           <span className="text-secondary">
             Tenant: <strong className="text-primary">{user.tenant_id}</strong> · Vai
@@ -57,10 +61,6 @@ export function StatusBanner({ degradedOverride = false }: { degradedOverride?: 
           </span>
         ) : null}
       </div>
-      <p className="text-secondary">
-        Môi trường trình diễn độc lập — không liên kết MoMo chính thức và không
-        chuyển tiền thật.
-      </p>
     </div>
   );
 }

@@ -3,21 +3,263 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import time
+import uuid
+from types import SimpleNamespace
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
+from psycopg.sql import Literal, SQL
 
 from app.clients.guardian_client import MockGuardianClient
 from app.core.contracts import RequestContext
+from app.core.errors import ForbiddenError
 from app.graphs.orchestrator import TrustPayOrchestrator
+from app.graphs.postgres_checkpoint import PostgresCheckpointSaver
+from app.graphs.runner import RunManager
+from app.api.routes_chat import get_chat_run, stream_chat_run_events
 from app.graphs.router import PlanStep, build_validated_dag, normalize_vn_input, validate_dag_invariants
 from app.graphs.subgraphs import DomainStepExecutor, build_default_tool_registry
 from app.llm.factory import create_llm_bundle
 from app.rag.pipeline import AgenticRAGPipeline
 from app.rag.retrieval import HybridRetriever
 from app.storage.memory_repo import MemoryRepository
+from app.storage.postgres_repo import PostgresRepository
 from tests.conftest import TENANT_A_PERSONAL_HEADERS, TENANT_B_PERSONAL_HEADERS
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_postgres_checkpoint_resume_after_restart(
+    safe_settings, tenant_a_ctx: RequestContext
+) -> None:
+    admin_dsn = os.getenv("TRUSTPAY_TEST_ADMIN_DSN")
+    if not admin_dsn:
+        pytest.skip("TRUSTPAY_TEST_ADMIN_DSN is not configured")
+
+    suffix = uuid.uuid4().hex[:12]
+    tenant_id = f"tp-checkpoint-tenant-{suffix}"
+    user_id = f"tp-checkpoint-user-{suffix}"
+    thread_id = f"tp-checkpoint-thread-{suffix}"
+    password = secrets.token_urlsafe(32)
+    runtime_dsn = None
+    first_repo = second_repo = third_repo = None
+    with psycopg.connect(admin_dsn, autocommit=True) as admin:
+        try:
+            admin.execute(
+                "INSERT INTO public.tenants (id, slug, name) VALUES (%s, %s, %s)",
+                (tenant_id, tenant_id, "Synthetic checkpoint tenant"),
+            )
+            admin.execute(
+                "INSERT INTO public.profiles (id, display_name) VALUES (%s, %s)",
+                (user_id, "Synthetic checkpoint user"),
+            )
+            admin.execute(
+                "INSERT INTO public.memberships (tenant_id, user_id, role, status) "
+                "VALUES (%s, %s, 'personal', 'active')",
+                (tenant_id, user_id),
+            )
+            admin.execute(
+                SQL("ALTER ROLE trustpay_runtime PASSWORD {}").format(Literal(password))
+            )
+            runtime_dsn = make_conninfo(
+                admin_dsn, user="trustpay_runtime", password=password
+            )
+            from app.main import create_app
+
+            postgres_settings = safe_settings.model_copy(
+                update={"STORAGE_BACKEND": "postgres", "DATABASE_URL": runtime_dsn}
+            )
+            configured_app = create_app(postgres_settings)
+            assert isinstance(
+                configured_app.state.orchestrator._checkpointer, PostgresCheckpointSaver
+            )
+            ctx = RequestContext(
+                request_id=f"checkpoint-{suffix}",
+                user_id=user_id,
+                tenant_id=tenant_id,
+                session_id=f"checkpoint-session-{suffix}",
+                thread_id=thread_id,
+                role="personal",
+            )
+            wrong_owner = ctx.model_copy(
+                update={"request_id": f"other-{suffix}", "user_id": f"other-{user_id}"}
+            )
+            first_repo = PostgresRepository(runtime_dsn)
+            await first_repo.open()
+            first_saver = PostgresCheckpointSaver(first_repo)
+            memory_repo = MemoryRepository(seed=True)
+            bundle = create_llm_bundle(safe_settings)
+            rag = AgenticRAGPipeline(HybridRetriever(memory_repo, bundle.embedder))
+            guardian = MockGuardianClient(repo=memory_repo, settings=safe_settings)
+            registry = build_default_tool_registry(memory_repo, rag, guardian)
+            executor = DomainStepExecutor(repo=memory_repo, tool_registry=registry)
+            first_orchestrator = TrustPayOrchestrator(
+                llm_bundle=bundle,
+                tool_registry=registry,
+                step_executor=executor,
+                checkpointer=first_saver,
+            )
+
+            interrupted = await first_orchestrator.run(
+                ctx,
+                run_id=f"run-{suffix}",
+                thread_id=thread_id,
+                message="Mua giúp tôi cái đó ngay đi.",
+            )
+            assert interrupted.get("__interrupt__")
+            assert await first_saver.aget_tuple(
+                {"configurable": {"thread_id": thread_id, "tenant_id": tenant_id, "user_id": user_id}}
+            ) is not None
+            assert await first_saver.aget_tuple(
+                {"configurable": {"thread_id": thread_id, "tenant_id": tenant_id, "user_id": wrong_owner.user_id}}
+            ) is None
+
+            await first_repo.close()
+            first_repo = None
+            second_repo = PostgresRepository(runtime_dsn)
+            await second_repo.open()
+            second_saver = PostgresCheckpointSaver(second_repo)
+            second_orchestrator = TrustPayOrchestrator(
+                llm_bundle=bundle,
+                tool_registry=registry,
+                step_executor=executor,
+                checkpointer=second_saver,
+            )
+            resumed = await second_orchestrator.resume(
+                ctx,
+                run_id=f"run-{suffix}",
+                thread_id=thread_id,
+                answers={"product": "bàn phím cơ KB-MECH-01 dưới 1,5 triệu"},
+            )
+            assert not resumed.get("__interrupt__")
+            assert resumed["clarification_needed"] is False
+            assert resumed["final_answer"]
+
+            manager_before_restart = RunManager(
+                second_repo, orchestrator=second_orchestrator
+            )
+
+            async def _execute(ctx, record, emit):
+                return await second_orchestrator.run(
+                    ctx,
+                    run_id=record.run_id,
+                    thread_id=record.thread_id,
+                    message="Xin chào",
+                    emit_event=emit,
+                )
+
+            completed_run = await manager_before_restart.start_run(
+                ctx,
+                message="Xin chào",
+                thread_id=f"resync-{suffix}",
+                executor=_execute,
+            )
+            assert completed_run.task is not None
+            await completed_run.task
+            assert completed_run.status == "completed"
+            assert completed_run.last_event_cursor > 0
+
+            await second_repo.close()
+            second_repo = None
+            third_repo = configured_app.state.repo
+            await third_repo.open()
+            manager_after_restart = configured_app.state.run_manager
+            resync_response = await stream_chat_run_events(
+                run_id=completed_run.run_id,
+                cursor=completed_run.last_event_cursor,
+                last_event_id=None,
+                ctx=ctx,
+                run_manager=manager_after_restart,
+            )
+            assert resync_response.headers["X-TrustPay-Resync-Required"] == "true"
+            assert [chunk async for chunk in resync_response.body_iterator] == [
+                ": resync_required\n\n"
+            ]
+            canonical = await get_chat_run(
+                completed_run.run_id, ctx, manager_after_restart
+            )
+            assert canonical["status"] == "completed"
+            assert canonical["final_answer_vi"]
+            with pytest.raises(ForbiddenError):
+                await get_chat_run(
+                    completed_run.run_id, wrong_owner, manager_after_restart
+                )
+        finally:
+            if first_repo is not None:
+                await first_repo.close()
+            if second_repo is not None:
+                await second_repo.close()
+            if third_repo is not None:
+                await third_repo.close()
+            admin.execute(
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'trustpay_runtime') "
+                "THEN EXECUTE 'ALTER ROLE trustpay_runtime PASSWORD NULL'; END IF; END $$"
+            )
+            admin.execute("DELETE FROM public.checkpoints WHERE tenant_id = %s", (tenant_id,))
+            admin.execute("DELETE FROM public.memberships WHERE tenant_id = %s", (tenant_id,))
+            admin.execute("DELETE FROM public.tenants WHERE id = %s", (tenant_id,))
+            admin.execute("DELETE FROM public.profiles WHERE id = %s", (user_id,))
+
+
+@pytest.mark.asyncio
+async def test_sse_reconnect_process_restart_or_canonical_resync(
+    tenant_a_ctx: RequestContext, tenant_b_ctx: RequestContext
+) -> None:
+    repo = MemoryRepository(seed=True)
+    run = await repo.create_run(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        session_id=tenant_a_ctx.session_id,
+        thread_id="thread-resync",
+        request_id="request-resync",
+        intents=[],
+    )
+    await repo.update_run(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        run.id,
+        status="completed",
+        last_event_seq=4,
+    )
+
+    class CheckpointGraph:
+        async def aget_state(self, config):
+            assert config["configurable"]["tenant_id"] == tenant_a_ctx.tenant_id
+            assert config["configurable"]["user_id"] == tenant_a_ctx.user_id
+            return SimpleNamespace(
+                values={
+                    "final_answer": "Canonical restored answer",
+                    "agent_results_by_step": {},
+                    "evidence_by_id": {},
+                    "proposals_by_id": {},
+                    "degraded": False,
+                }
+            )
+
+    manager = RunManager(repo, orchestrator=SimpleNamespace(graph=CheckpointGraph()))
+    response = await stream_chat_run_events(
+        run_id=run.id,
+        cursor=2,
+        last_event_id=None,
+        ctx=tenant_a_ctx,
+        run_manager=manager,
+    )
+    assert response.headers["X-TrustPay-Resync-Required"] == "true"
+    frames = [chunk async for chunk in response.body_iterator]
+    assert frames == [": resync_required\n\n"]
+    assert manager._runs[run.id].last_event_cursor == 4
+
+    canonical = await get_chat_run(run.id, tenant_a_ctx, manager)
+    assert canonical["status"] == "completed"
+    assert canonical["final_answer_vi"] == "Canonical restored answer"
+
+    with pytest.raises(ForbiddenError):
+        await get_chat_run(run.id, tenant_b_ctx, manager)
 
 
 @pytest.mark.asyncio

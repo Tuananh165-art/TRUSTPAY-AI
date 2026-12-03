@@ -17,6 +17,13 @@ from app.storage.base import AgentRunRecord, RepositoryPort
 RunStatus = Literal["running", "waiting_clarification", "completed", "failed"]
 
 
+def _evaluation_snapshot(evaluation: dict[str, Any] | None) -> dict[str, Any] | None:
+    if evaluation is None:
+        return None
+    fields = ("verdict", "deterministic_passed", "reason_codes", "repair_attempts_used", "provider_mode")
+    return {field: evaluation[field] for field in fields if field in evaluation}
+
+
 @dataclass
 class RunExecutionRecord:
     run_id: str
@@ -27,6 +34,7 @@ class RunExecutionRecord:
     session_id: str
     status: RunStatus = "running"
     final_answer_vi: str | None = None
+    evaluation: dict[str, Any] | None = None
     degraded: bool = False
     clarification_prompt: str | None = None
     agent_results: list[dict[str, Any]] = field(default_factory=list)
@@ -36,13 +44,16 @@ class RunExecutionRecord:
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     task: asyncio.Task[None] | None = None
     idempotency_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
+    last_event_cursor: int = 0
+    resync_required: bool = False
 
 
 class RunManager:
     """Manages async orchestrated runs and monotonic-cursor lossless SSE replay/streaming."""
 
-    def __init__(self, repo: RepositoryPort) -> None:
+    def __init__(self, repo: RepositoryPort, orchestrator: Any | None = None) -> None:
         self._repo = repo
+        self._orchestrator = orchestrator
         self._runs: dict[str, RunExecutionRecord] = {}
         self._idempotency: dict[tuple[str, str, str], str] = {}
         self._lock = asyncio.Lock()
@@ -85,7 +96,7 @@ class RunManager:
             raise NotFoundError(f"Run not found: {run_id}")
 
         async with record.condition:
-            next_cursor = len(record.events) + 1
+            next_cursor = max(record.last_event_cursor, len(record.events)) + 1
             safe_payload = redact_value(payload or {})
             if not isinstance(safe_payload, dict):
                 safe_payload = {"value": safe_payload}
@@ -100,6 +111,21 @@ class RunManager:
                 payload=safe_payload,
             )
             record.events.append(event)
+            record.last_event_cursor = next_cursor
+            record.resync_required = False
+            persisted_status = {
+                "running": "running",
+                "waiting_clarification": "clarification_required",
+                "completed": "completed",
+                "failed": "failed",
+            }[record.status]
+            await self._repo.update_run(
+                record.tenant_id,
+                record.user_id,
+                record.run_id,
+                status=persisted_status,
+                last_event_seq=next_cursor,
+            )
             record.condition.notify_all()
             return event
 
@@ -181,7 +207,7 @@ class RunManager:
             Awaitable[dict[str, Any]],
         ],
     ) -> RunExecutionRecord:
-        record = self.get_authorized_record(ctx, run_id)
+        record = await self.get_or_restore_record(ctx, run_id)
 
         if idempotency_key and idempotency_key in record.idempotency_keys:
             return record
@@ -249,7 +275,7 @@ class RunManager:
                 ctx.user_id,
                 record.run_id,
                 status="clarification_required",
-                last_event_seq=len(record.events),
+                last_event_seq=record.last_event_cursor + 1,
             )
             await self.emit_event(
                 record.run_id,
@@ -270,6 +296,7 @@ class RunManager:
             record.citations = copy.deepcopy(citations)
             record.proposals = copy.deepcopy(proposals)
             record.final_answer_vi = final_answer
+            record.evaluation = _evaluation_snapshot(state.get("evaluation"))
             record.degraded = degraded
             record.status = "completed"
             record.condition.notify_all()
@@ -279,7 +306,7 @@ class RunManager:
             ctx.user_id,
             record.run_id,
             status="degraded" if degraded else "completed",
-            last_event_seq=len(record.events) + 1,
+            last_event_seq=record.last_event_cursor + 1,
         )
         await self.emit_event(
             record.run_id,
@@ -313,7 +340,7 @@ class RunManager:
                 ctx.user_id,
                 record.run_id,
                 status="failed",
-                last_event_seq=len(record.events) + 1,
+                last_event_seq=record.last_event_cursor + 1,
                 error_code=err_code,
                 error_message=safe_msg[:300],
             )
@@ -330,19 +357,67 @@ class RunManager:
         record = self._runs.get(run_id)
         if record is None:
             raise NotFoundError(f"Chat run not found: {run_id}")
-        if record.tenant_id != ctx.tenant_id or (
-            record.user_id != ctx.user_id and ctx.role not in {"reviewer", "service"}
-        ):
+        if record.tenant_id != ctx.tenant_id or record.user_id != ctx.user_id:
             raise ForbiddenError(
                 "Cross-tenant or unauthorized run access denied",
                 details={"run_id": run_id},
             )
         return record
 
+    async def get_or_restore_record(
+        self, ctx: RequestContext, run_id: str
+    ) -> RunExecutionRecord:
+        record = self._runs.get(run_id)
+        if record is not None:
+            return self.get_authorized_record(ctx, run_id)
+
+        db_run = await self._repo.get_run(ctx.tenant_id, ctx.user_id, run_id)
+        graph_state: dict[str, Any] = {}
+        if self._orchestrator is not None:
+            scope = {"thread_id": db_run.id, "tenant_id": db_run.tenant_id, "user_id": db_run.user_id}
+            snapshot = await self._orchestrator.graph.aget_state({"configurable": scope})
+            graph_state = snapshot.values or {}
+            if not graph_state:
+                legacy = await self._orchestrator.graph.aget_state(
+                    {"configurable": {**scope, "thread_id": db_run.thread_id}}
+                )
+                if legacy.values.get("run_id") == db_run.id:
+                    graph_state = legacy.values
+
+        status: RunStatus = {
+            "queued": "running",
+            "running": "running",
+            "clarification_required": "waiting_clarification",
+            "completed": "completed",
+            "degraded": "completed",
+            "failed": "failed",
+            "cancelled": "failed",
+        }[db_run.status]
+        record = RunExecutionRecord(
+            run_id=db_run.id,
+            thread_id=db_run.thread_id,
+            request_id=db_run.request_id,
+            tenant_id=db_run.tenant_id,
+            user_id=db_run.user_id,
+            session_id=db_run.session_id,
+            status=status,
+            final_answer_vi=graph_state.get("final_answer"),
+            evaluation=_evaluation_snapshot(graph_state.get("evaluation")),
+            degraded=bool(graph_state.get("degraded", False)),
+            clarification_prompt=graph_state.get("clarification_prompt"),
+            agent_results=list((graph_state.get("agent_results_by_step") or {}).values()),
+            citations=list((graph_state.get("evidence_by_id") or {}).values()),
+            proposals=list((graph_state.get("proposals_by_id") or {}).values()),
+            last_event_cursor=db_run.last_event_seq,
+            resync_required=True,
+        )
+        async with self._lock:
+            return self._runs.setdefault(run_id, record)
+
     async def get_run_state_payload(
         self, ctx: RequestContext, run_id: str
     ) -> dict[str, Any]:
-        record = self.get_authorized_record(ctx, run_id)
+        record = await self.get_or_restore_record(ctx, run_id)
         async with record.condition:
             return {
                 "run_id": record.run_id,
@@ -350,6 +425,7 @@ class RunManager:
                 "status": record.status,
                 "final_answer_vi": record.final_answer_vi,
                 "degraded": record.degraded,
+                "evaluation": record.evaluation,
                 "clarification_prompt": record.clarification_prompt,
                 "agent_results": [
                     AgentResult.model_validate(r).model_dump(mode="json")
@@ -374,7 +450,9 @@ class RunManager:
         heartbeat_s: float = 15.0,
     ) -> AsyncIterator[SSEEvent]:
         """Replay events with event.cursor > cursor and stream live events without loss or duplicates."""
-        record = self.get_authorized_record(ctx, run_id)
+        record = await self.get_or_restore_record(ctx, run_id)
+        if record.resync_required:
+            return
         next_idx = max(0, cursor)
 
         while True:

@@ -3,7 +3,7 @@ services:
     image: redis:7-alpine
     container_name: trustpay-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: ["redis-server", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -14,23 +14,26 @@ services:
 
   ai:
     build:
-      context: ./services/ai
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/ai/Dockerfile
     container_name: trustpay-ai
     env_file:
       - .env
     environment:
       APP_ENV: ${APP_ENV:-development}
-      AI_PROVIDER_MODE: ${AI_PROVIDER_MODE:-mock}
+      AI_PROVIDER_MODE: ${COMPOSE_AI_PROVIDER_MODE:-mock}
       PAYMENT_MODE: ${PAYMENT_MODE:-mock}
       ENABLE_LIVE_PAYMENTS: "false"
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-memory}
+      STORAGE_BACKEND: memory
+      LANGSMITH_TRACING: "false"
+      ENABLE_TAVILY_SEARCH: ${ENABLE_TAVILY_SEARCH:-false}
       REDIS_URL: redis://redis:6379/0
       A2A_SALES_URL: http://sales-a2a:8002
       A2A_TRUSTED_PEERS: http://sales-a2a:8002
+      A2A_SHARED_SECRET: ${A2A_SHARED_SECRET:-dev-a2a-shared-secret-change-me}
       GUARDIAN_INTERNAL_URL: ${GUARDIAN_INTERNAL_URL:-http://host.docker.internal:8080}
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       redis:
         condition: service_healthy
@@ -43,21 +46,24 @@ services:
 
   sales-a2a:
     build:
-      context: ./services/ai
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/ai/Dockerfile
     container_name: trustpay-sales-a2a
-    command: ["python", "-m", "uvicorn", "app.a2a.sales_server:app", "--host", "0.0.0.0", "--port", "8002"]
-    env_file:
-      - .env
+    command: [".venv/bin/python", "-m", "app.sales_a2a_server", "--host", "0.0.0.0", "--port", "8002"]
     environment:
       APP_ENV: ${APP_ENV:-development}
-      AI_PROVIDER_MODE: ${AI_PROVIDER_MODE:-mock}
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-memory}
+      AI_PROVIDER_MODE: mock
+      PAYMENT_MODE: mock
+      ENABLE_LIVE_PAYMENTS: "false"
+      STORAGE_BACKEND: memory
       A2A_SHARED_SECRET: ${A2A_SHARED_SECRET:-dev-a2a-shared-secret-change-me}
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/.well-known/agent-card.json')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz')"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -67,22 +73,25 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      target: dev
     container_name: trustpay-web
-    env_file:
-      - .env
     environment:
       NODE_ENV: development
+      APP_ENV: development
       AI_SERVICE_URL: http://ai:8001
-      NEXT_PUBLIC_APP_ENV: ${APP_ENV:-development}
-      NEXT_PUBLIC_PAYMENT_MODE: ${PAYMENT_MODE:-mock}
-      NEXT_PUBLIC_AI_PROVIDER_MODE: ${AI_PROVIDER_MODE:-mock}
+      NEXT_PUBLIC_TRUSTPAY_PROFILE: demo
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       ai:
         condition: service_healthy
+      sales-a2a:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/healthz').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5

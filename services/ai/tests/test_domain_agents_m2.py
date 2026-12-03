@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.clients.guardian_client import MockGuardianClient
-from app.core.contracts import RequestContext
+from app.core.contracts import RequestContext, validate_against_schema
 from app.core.errors import ConflictError, ForbiddenError
+from app.graphs.subgraphs import build_default_tool_registry
+from app.storage.base import (
+    ForbiddenTenantError,
+    IdempotencyConflictError,
+    OrderItemInput,
+    VersionConflictError,
+)
 from app.storage.memory_repo import MemoryRepository
-from app.tools import finance_tools, personal_tools, shopping_tools
+from app.tools import finance_tools, personal_tools, sales_tools, shopping_tools
 from tests.conftest import (
     TENANT_A_EMPTY_HEADERS,
     TENANT_A_MERCHANT_HEADERS,
@@ -21,6 +29,267 @@ from tests.conftest import (
 )
 
 _WORKED_PATH = Path(__file__).resolve().parents[3] / "packages" / "contracts" / "fixtures" / "worked_example.json"
+
+
+@pytest.mark.asyncio
+async def test_fee_inclusive_bound_and_stale_quote_blocks_confirm(
+    tenant_a_ctx: RequestContext,
+    tenant_a_merchant_ctx: RequestContext,
+) -> None:
+    compared = shopping_tools.compare_quotes(
+        [
+            {"sku": "KB-MECH-01", "unit_price_vnd": 1_200_000, "fee_vnd": 30_000, "stock_available": 2},
+            {"sku": "KB-PRO-02", "unit_price_vnd": 1_450_000, "fee_vnd": 60_000, "stock_available": 2},
+        ],
+        per_tx_cap_vnd=1_500_000,
+        available_vnd=2_300_000,
+    )
+    by_sku = {item["sku"]: item for item in compared["compared"]}
+    assert by_sku["KB-MECH-01"]["total_vnd"] == 1_230_000
+    assert by_sku["KB-MECH-01"]["eligible"] is True
+    assert by_sku["KB-PRO-02"]["total_vnd"] == 1_510_000
+    assert by_sku["KB-PRO-02"]["eligible"] is False
+    assert by_sku["KB-PRO-02"]["policy_hint"] == "PER_TX_CAP_EXCEEDED"
+
+    repo = MemoryRepository(seed=True)
+    quote = await repo.create_quote(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        "KB-MECH-01",
+    )
+    with pytest.raises(VersionConflictError, match="quote"):
+        await repo.create_order_draft(
+            tenant_a_ctx.tenant_id,
+            tenant_a_ctx.user_id,
+            quote.merchant_id,
+            [OrderItemInput(product_id_or_sku="KB-COMPACT-03", quantity=quote.quantity)],
+            quote_id=quote.id,
+        )
+    order = await repo.create_order_draft(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        quote.merchant_id,
+        [OrderItemInput(product_id_or_sku=quote.sku, quantity=quote.quantity)],
+        quote_id=quote.id,
+    )
+    product = await repo.get_product(tenant_a_ctx.tenant_id, quote.product_id)
+    repo._products[product.id] = product.model_copy(
+        update={"version": product.version + 1, "unit_price_vnd": product.unit_price_vnd + 1}
+    )
+
+    with pytest.raises(VersionConflictError, match="quote"):
+        await repo.confirm_order(
+            tenant_a_ctx.tenant_id,
+            tenant_a_merchant_ctx.user_id,
+            order.id,
+            expected_version=order.version,
+        )
+
+
+@pytest.mark.asyncio
+async def test_sales_confirm_is_owner_and_idempotent(
+    tenant_a_ctx: RequestContext,
+    tenant_a_merchant_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    quote = await repo.create_quote(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        "KB-MECH-01",
+    )
+    draft = await sales_tools.draft_order(
+        tenant_a_ctx,
+        repo,
+        quote.id,
+        [OrderItemInput(product_id_or_sku=quote.sku, quantity=quote.quantity)],
+    )
+    order_id = draft["order"]["id"]
+    assert draft["order"]["status"] == "DRAFT"
+    preview = sales_tools.draft_customer_reply(tenant_a_ctx, draft["order"])
+    assert preview["preview_only"] is True
+    assert preview["auto_sent"] is False
+
+    with pytest.raises(ForbiddenTenantError):
+        await sales_tools.confirm_order(tenant_a_ctx, repo, order_id, expected_version=1)
+
+    confirmed = await sales_tools.confirm_order(
+        tenant_a_merchant_ctx,
+        repo,
+        order_id,
+        expected_version=1,
+        idempotency_key="sales-confirm-fixture",
+    )
+    replay = await sales_tools.confirm_order(
+        tenant_a_merchant_ctx,
+        repo,
+        order_id,
+        expected_version=1,
+        idempotency_key="sales-confirm-fixture",
+    )
+    assert confirmed["order"]["status"] == "CONFIRMED"
+    assert confirmed["order"]["version"] == 2
+    assert replay["order"] == confirmed["order"]
+
+    with pytest.raises(IdempotencyConflictError):
+        await sales_tools.confirm_order(
+            tenant_a_merchant_ctx,
+            repo,
+            order_id,
+            expected_version=2,
+            idempotency_key="sales-confirm-fixture",
+        )
+
+
+@pytest.mark.asyncio
+async def test_finance_vietnam_month_boundary_and_empty(
+    tenant_a_ctx: RequestContext,
+    tenant_a_empty_ctx: RequestContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        finance_tools,
+        "utc_now",
+        lambda: datetime(2026, 11, 30, 17, 0, tzinfo=timezone.utc),
+    )
+    repo = MemoryRepository(seed=True)
+
+    current_month = await finance_tools.get_ledger_summary(tenant_a_ctx, repo)
+    assert current_month["month_key"] == "2026-12"
+    assert current_month["budget_vnd"] == 3_000_000
+    assert current_month["spent_vnd"] == 600_000
+    assert current_month["reserved_vnd"] == 100_000
+    assert current_month["available_vnd"] == 2_300_000
+
+    previous_month = await finance_tools.get_ledger_summary(
+        tenant_a_ctx, repo, month="2026-11"
+    )
+    assert previous_month["budget_vnd"] == 3_000_000
+    assert previous_month["spent_vnd"] == 600_000
+    assert previous_month["reserved_vnd"] == 100_000
+    assert previous_month["available_vnd"] == 2_300_000
+
+    empty_ledger = await finance_tools.get_ledger_summary(tenant_a_empty_ctx, repo)
+    assert empty_ledger["month_key"] == "2026-12"
+    assert empty_ledger["empty_ledger"] is True
+    assert empty_ledger["available_vnd"] == 0
+    assert empty_ledger["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_task_requires_exact_confirmation_and_paid_reminder_consent(
+    tenant_a_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    draft = await personal_tools.draft_task(
+        tenant_a_ctx,
+        repo,
+        "Nhận bàn phím",
+        due_at_iso="2026-12-03T09:00:00",
+        tz="Asia/Ho_Chi_Minh",
+    )
+    task = draft["task"]
+    assert task["status"] == "DRAFT"
+    assert task["version"] == 1
+    with pytest.raises(VersionConflictError):
+        await personal_tools.confirm_task(
+            tenant_a_ctx, repo, task["id"], expected_version=2
+        )
+    confirmed = await personal_tools.confirm_task(
+        tenant_a_ctx,
+        repo,
+        task["id"],
+        expected_version=1,
+        idempotency_key="confirm-task-fixture",
+    )
+    replay = await personal_tools.confirm_task(
+        tenant_a_ctx,
+        repo,
+        task["id"],
+        expected_version=1,
+        idempotency_key="confirm-task-fixture",
+    )
+    assert confirmed["task"]["status"] == "CONFIRMED"
+    assert confirmed["task"]["version"] == 2
+    assert replay["task"] == confirmed["task"]
+
+    no_consent = await personal_tools.create_paid_order_reminder(
+        tenant_a_ctx,
+        repo,
+        order_id="ord-consent-fixture",
+        payment_id="pay-consent-fixture",
+        due_at_iso="2026-12-03T09:00:00+07:00",
+    )
+    assert no_consent["status"] == "consent_required"
+    assert no_consent["reminder"] is None
+
+    no_eta = await personal_tools.create_paid_order_reminder(
+        tenant_a_ctx,
+        repo,
+        order_id="ord-consent-fixture",
+        payment_id="pay-consent-fixture",
+        consent_confirmed=True,
+    )
+    assert no_eta["status"] == "clarify_required"
+    assert no_eta["reminder"] is None
+    assert (await personal_tools.list_reminders(tenant_a_ctx, repo))["count"] == 0
+
+    reminder = await personal_tools.create_paid_order_reminder(
+        tenant_a_ctx,
+        repo,
+        order_id="ord-consent-fixture",
+        payment_id="pay-consent-fixture",
+        due_at_iso="2026-12-03T09:00:00+07:00",
+        consent_confirmed=True,
+    )
+    replay_reminder = await personal_tools.create_paid_order_reminder(
+        tenant_a_ctx,
+        repo,
+        order_id="ord-consent-fixture",
+        payment_id="pay-consent-fixture",
+        due_at_iso="2026-12-03T09:00:00+07:00",
+        consent_confirmed=True,
+    )
+    assert reminder["status"] == "completed"
+    assert replay_reminder["reminder"]["id"] == reminder["reminder"]["id"]
+    assert (await personal_tools.list_reminders(tenant_a_ctx, repo))["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_payment_agent_has_only_read_and_propose(
+    tenant_a_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    quote = await repo.create_quote(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        "KB-MECH-01",
+    )
+    order = await repo.create_order_draft(
+        tenant_a_ctx.tenant_id,
+        tenant_a_ctx.user_id,
+        quote.merchant_id,
+        [OrderItemInput(product_id_or_sku=quote.sku, quantity=quote.quantity)],
+        quote_id=quote.id,
+    )
+    guardian = MockGuardianClient(repo=repo)
+    registry = build_default_tool_registry(repo, None, guardian)
+
+    specs = registry.list_for_agent("payment")
+    names = {spec.name for spec in specs}
+    assert specs
+    assert {spec.action_class for spec in specs} <= {"READ", "PROPOSE"}
+    assert not {"payment_approve", "payment_checkout", "payment_execute"} & names
+
+    result = await registry.invoke(
+        ctx=tenant_a_ctx,
+        agent_id="payment",
+        tool_name="payment_draft_proposal",
+        raw_args={"order_id": order.id},
+        budget_tracker=registry.new_budget_tracker(),
+    )
+    assert result["decision"]["provider_calls_made"] == 0
+    validate_against_schema(result["proposal"], "payment_proposal")
+    assert "API_KEY" not in json.dumps(result["proposal"])
 
 
 @pytest.mark.asyncio
@@ -116,6 +385,7 @@ async def test_personal_asia_ho_chi_minh_and_t27_paid_order_reminder_dedup(
         order_id="ord-paid-1",
         payment_id="pay-paid-1",
         due_at_iso="2026-12-02T09:00:00+07:00",
+        consent_confirmed=True,
     )
     r2 = await personal_tools.create_paid_order_reminder(
         tenant_a_ctx,
@@ -123,6 +393,7 @@ async def test_personal_asia_ho_chi_minh_and_t27_paid_order_reminder_dedup(
         order_id="ord-paid-1",
         payment_id="pay-paid-1",
         due_at_iso="2026-12-02T09:00:00+07:00",
+        consent_confirmed=True,
     )
     assert r1["reminder"]["id"] == r2["reminder"]["id"]
     listed = await personal_tools.list_reminders(tenant_a_ctx, repo)

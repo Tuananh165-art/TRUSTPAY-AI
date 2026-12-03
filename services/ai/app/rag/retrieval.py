@@ -26,6 +26,7 @@ class RetrievalResponse(BaseModel):
     cache_hit: bool = False
     latency_ms: float = 0.0
     candidate_count: int = 0
+    fallback_reason: str | None = None
 
 
 def _is_hit_authorized(
@@ -116,15 +117,17 @@ class HybridRetriever:
         pack_k = max(1, min(int(pack_top_k), 6))
         cache_ns = "faq" if namespaces == ["public_faq"] else "retrieval"
         cache_scope = f"user:{ctx.user_id}:{retrieve_mode}"
+        configured_revision = self._embedder.embedding_revision
         cache_payload = {
             "q": normalized_q,
             "ns": sorted(namespaces) if namespaces else None,
             "pub": include_public,
             "pack_k": pack_k,
             "rrf_k": rrf_top_k,
+            "embedding_revision": configured_revision,
         }
 
-        if use_cache and self._cache is not None:
+        if use_cache and self._cache is not None and configured_revision is not None:
             cached = await self._cache.get(
                 ns=cache_ns,
                 tenant_id=ctx.tenant_id,
@@ -152,10 +155,13 @@ class HybridRetriever:
                     cache_hit=True,
                     latency_ms=elapsed_ms,
                     candidate_count=int(cached.get("candidate_count", len(authorized_hits))),
+                    fallback_reason=cached.get("fallback_reason"),
                 )
 
         embed_res = await self._embedder.embed_texts([normalized_q])
         query_embedding = embed_res.vectors[0] if embed_res.vectors else None
+        embedding_revision = f"{embed_res.provider_mode}:{embed_res.model_id}"
+        fallback_reason: str | None = None
 
         if retrieve_mode == "dense":
             raw_hits = await self._repo.search_knowledge_hybrid(
@@ -163,6 +169,7 @@ class HybridRetriever:
                 ctx.user_id,
                 query_text="",
                 query_embedding=query_embedding,
+                embedding_revision=embedding_revision,
                 namespaces=namespaces,
                 include_public=include_public,
                 dense_top_k=dense_top_k,
@@ -175,12 +182,28 @@ class HybridRetriever:
                 ctx.user_id,
                 query_text=normalized_q,
                 query_embedding=query_embedding,
+                embedding_revision=embedding_revision,
                 namespaces=namespaces,
                 include_public=include_public,
                 dense_top_k=dense_top_k,
                 sparse_top_k=sparse_top_k,
                 limit=max(rrf_top_k, pack_k),
             )
+
+        if not raw_hits and query_embedding is not None and retrieve_mode != "dense":
+            raw_hits = await self._repo.search_knowledge_hybrid(
+                ctx.tenant_id,
+                ctx.user_id,
+                query_text=normalized_q,
+                query_embedding=None,
+                sparse_only=True,
+                namespaces=namespaces,
+                include_public=include_public,
+                dense_top_k=dense_top_k,
+                sparse_top_k=sparse_top_k,
+                limit=max(rrf_top_k, pack_k),
+            )
+            fallback_reason = "embedding_revision_unavailable_sparse_only"
 
         # Defense-in-depth ACL verification after repository query
         acl_hits = [
@@ -195,6 +218,15 @@ class HybridRetriever:
                     hit=h,
                     rerank_score=round(float(h.dense_score), 6),
                     rerank_mode_used="dense_only",
+                )
+                for h in acl_hits[:pack_k]
+            ]
+        elif fallback_reason is not None:
+            reranked = [
+                RerankedHit(
+                    hit=h,
+                    rerank_score=round(float(h.sparse_score), 6),
+                    rerank_mode_used="sparse_revision_fallback",
                 )
                 for h in acl_hits[:pack_k]
             ]
@@ -216,7 +248,11 @@ class HybridRetriever:
         evidence = _pack_evidence_refs(reranked, retrieved_at=now_iso)
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
 
-        if use_cache and self._cache is not None:
+        if (
+            use_cache
+            and self._cache is not None
+            and configured_revision == embedding_revision
+        ):
             await self._cache.set(
                 ns=cache_ns,
                 tenant_id=ctx.tenant_id,
@@ -226,6 +262,7 @@ class HybridRetriever:
                 value={
                     "candidate_count": len(acl_hits),
                     "hits": [rh.model_dump(mode="json") for rh in reranked],
+                    "fallback_reason": fallback_reason,
                 },
             )
 
@@ -237,4 +274,5 @@ class HybridRetriever:
             cache_hit=False,
             latency_ms=elapsed_ms,
             candidate_count=len(acl_hits),
+            fallback_reason=fallback_reason,
         )

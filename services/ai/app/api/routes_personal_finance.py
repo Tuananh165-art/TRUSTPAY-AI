@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.core.auth import get_request_context
 from app.core.contracts import RequestContext
+from app.core.errors import ValidationAppError
 from app.storage.base import ReminderRecord, RepositoryPort, TaskRecord
 from app.storage.memory_repo import MemoryRepository
 from app.tools import finance_tools, personal_tools
@@ -38,11 +39,12 @@ class ConfirmTaskPayload(BaseModel):
 
 class CreateReminderPayload(BaseModel):
     title: str = Field(min_length=1)
-    remind_at: str
+    remind_at: str | None = None
     timezone: str = Field(default="Asia/Ho_Chi_Minh")
     task_id: str | None = None
     order_ref: str | None = None
     payment_id: str | None = None
+    consent_confirmed: bool = False
 
 
 def _serialize_task(task: TaskRecord) -> dict[str, Any]:
@@ -125,6 +127,7 @@ async def list_reminders(
 @router.post("/reminders", status_code=status.HTTP_201_CREATED)
 async def create_reminder(
     request: Request,
+    response: Response,
     payload: CreateReminderPayload,
     ctx: Annotated[RequestContext, Depends(get_request_context)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
@@ -137,15 +140,21 @@ async def create_reminder(
             order_id=payload.order_ref,
             payment_id=payload.payment_id,
             due_at_iso=payload.remind_at,
+            consent_confirmed=payload.consent_confirmed,
             tz=payload.timezone,
             title=payload.title,
             idempotency_key=idempotency_key,
         )
+        if res["status"] != "completed":
+            response.status_code = status.HTTP_200_OK
+            return res
         rem = dict(res["reminder"])
         rem["reminder_id"] = rem["id"]
         rem["order_ref"] = rem.get("order_id")
         return rem
 
+    if not payload.remind_at:
+        raise ValidationAppError("remind_at is required for a personal reminder")
     remind_at_utc = personal_tools._parse_iso_to_utc(payload.remind_at, payload.timezone)
     created = await repo.create_reminder(
         ctx.tenant_id,

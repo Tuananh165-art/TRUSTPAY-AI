@@ -51,19 +51,8 @@ export function parseVndAmount(text: string): number | null {
  * Detects if the prompt contains transfer or money sending intent
  */
 export function isTransferIntent(text: string): boolean {
-  const norm = foldVietnamese(text);
-  const transferKeywords = [
-    "chuyen khoan",
-    "chuyen tien",
-    "gui tien",
-    "banh tien",
-    "ban tien",
-    "ck ",
-    "ck cho",
-    "transfer",
-    "thanh toan cho",
-  ];
-  return transferKeywords.some((kw) => norm.includes(kw));
+  const norm = foldVietnamese(text).trim();
+  return /^(?:(?:hay|vui long|toi muon|giup toi|ban co the)\s+)?(?:chuyen khoan|chuyen tien|gui tien|ck|transfer)\b/.test(norm);
 }
 
 export interface ParsedTransferBill {

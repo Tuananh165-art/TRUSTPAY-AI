@@ -130,7 +130,7 @@ class RuntimeEvaluator:
                     "abstain" if repair_attempts_used >= self.max_repairs else "repair"
                 )
             elif "PAYMENT_STATUS_MISMATCH" in codes and repair_attempts_used >= self.max_repairs:
-                verdict = "review"
+                verdict = "abstain"
             elif repair_attempts_used >= self.max_repairs or (
                 not evidence_by_id and "NUMERIC_MISMATCH" in codes
             ):

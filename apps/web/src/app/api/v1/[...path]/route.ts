@@ -8,8 +8,6 @@ const UPSTREAM_BASE = (
 ).replace(/\/+$/, "");
 
 const FORWARDED_REQUEST_HEADERS = [
-  "authorization",
-  "x-demo-token",
   "idempotency-key",
   "last-event-id",
   "content-type",
@@ -51,6 +49,47 @@ async function proxyRequest(
   const requestId =
     request.headers.get("x-request-id") || `bff-${crypto.randomUUID().slice(0, 12)}`;
   const targetUrl = `${UPSTREAM_BASE}/api/v1/${path.join("/")}${request.nextUrl.search}`;
+  const secure = request.nextUrl.protocol === "https:";
+  const sessionToken = request.cookies.get(
+    secure ? "__Host-trustpay_session" : "trustpay_session",
+  )?.value;
+  const demoToken = request.headers.get("x-demo-token");
+  const authorization = request.headers.get("authorization");
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
+  const localDemo = ["development", "test"].includes(process.env.APP_ENV || "");
+  const useCookieSession = Boolean(sessionToken && !demoToken);
+
+  if (authorization || (sessionToken && demoToken && !localDemo)) {
+    return NextResponse.json({ code: "UNAUTHORIZED", message: "Authentication must use a session cookie." }, { status: 401 });
+  }
+  if (demoToken && !localDemo) {
+    return NextResponse.json({ code: "UNAUTHORIZED", message: "Demo sessions are disabled." }, { status: 401 });
+  }
+  if (useCookieSession && mutating) {
+    const csrfCookie = request.cookies.get(
+      secure ? "__Host-trustpay_csrf" : "trustpay_csrf",
+    )?.value;
+    if (
+      request.headers.get("origin") !== request.nextUrl.origin ||
+      !csrfCookie ||
+      request.headers.get("x-csrf-token") !== csrfCookie
+    ) {
+      return NextResponse.json({ code: "CSRF_REJECTED", message: "Cross-origin request rejected." }, { status: 403 });
+    }
+  }
+
+  let upstreamUrl: URL;
+  try {
+    upstreamUrl = new URL(targetUrl);
+  } catch {
+    return NextResponse.json({ code: "UPSTREAM_UNAVAILABLE", message: "AI service URL is invalid." }, { status: 503 });
+  }
+  if (
+    !["development", "test"].includes(process.env.APP_ENV || "") &&
+    upstreamUrl.protocol !== "https:"
+  ) {
+    return NextResponse.json({ code: "UPSTREAM_UNAVAILABLE", message: "Hosted AI service must use HTTPS." }, { status: 503 });
+  }
 
   const upstreamHeaders = new Headers();
   for (const headerName of FORWARDED_REQUEST_HEADERS) {
@@ -60,6 +99,8 @@ async function proxyRequest(
     }
   }
   upstreamHeaders.set("x-request-id", requestId);
+  if (useCookieSession) upstreamHeaders.set("authorization", `Bearer ${sessionToken}`);
+  if (demoToken) upstreamHeaders.set("x-demo-token", demoToken);
 
   const method = request.method.toUpperCase();
   let body: ArrayBuffer | undefined;
@@ -78,6 +119,7 @@ async function proxyRequest(
       body,
       cache: "no-store",
       signal: request.signal,
+      redirect: "manual",
     });
   } catch {
     return NextResponse.json(
@@ -88,6 +130,13 @@ async function proxyRequest(
         request_id: requestId,
       },
       { status: 503 },
+    );
+  }
+
+  if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+    return NextResponse.json(
+      { code: "UPSTREAM_REDIRECT_REJECTED", message: "AI service redirect rejected." },
+      { status: 502 },
     );
   }
 

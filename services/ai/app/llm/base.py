@@ -101,6 +101,10 @@ class DecisionRouterAdapter(ABC):
 class EmbeddingAdapter(ABC):
     """Interface for dense text embeddings (Gemini / Mock)."""
 
+    @property
+    def embedding_revision(self) -> str | None:
+        return None
+
     @abstractmethod
     async def embed_texts(self, texts: list[str]) -> EmbeddingResult:
         """Return fixed-dimension normalized embedding vectors for each input text."""

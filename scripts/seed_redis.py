@@ -1,14 +1,13 @@
 import asyncio
 import os
-import json
 from dotenv import load_dotenv
 
-load_dotenv(".env")
 from app.storage.cache import VersionedCache
 
 async def seed_redis():
     redis_url = os.getenv("REDIS_URL")
-    print(f"Connecting to Redis: {redis_url[:30]}...")
+    if not redis_url:
+        raise RuntimeError("REDIS_URL is required")
     cache = VersionedCache(redis_url)
     
     # 1. Seed FAQ cache for Tenant A
@@ -32,7 +31,6 @@ async def seed_redis():
     # 2. Seed Retrieval cache for common queries
     queries = [
         ("ban_phim_co", {"intent": "shopping", "query": "bàn phím cơ", "results_count": 2}),
-        ("so_du_ngan_sach", {"intent": "finance", "query": "kiểm tra ngân sách", "status": "active"}),
         ("nhac_lich", {"intent": "personal", "query": "lên lịch nhắc việc", "timezone": "Asia/Ho_Chi_Minh"}),
     ]
     for q, res in queries:
@@ -50,4 +48,5 @@ async def seed_redis():
     print("\nRedis Cache seeding COMPLETE! Metrics:", cache.metrics)
 
 if __name__ == "__main__":
+    load_dotenv(".env")
     asyncio.run(seed_redis())

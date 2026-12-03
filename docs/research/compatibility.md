@@ -30,3 +30,15 @@
 | `STORAGE_BACKEND` | `memory` | `postgres` (Supabase pgvector) | `MemoryRepository` mirrors SQL RLS, dual Vietnamese FTS, 24h media TTL, and `worked_example.json` parity without Docker/Postgres. |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis 7+ | `VersionedCache` falls back transparently to process-local bounded TTL cache (`T21`) when Redis is unreachable. |
 | **Docker / Go / ffmpeg** | Offline / Not on PATH | Docker Compose / M3 Go `:8080` / `ffmpeg` | Zero-Docker native Python + Node workflow verified end-to-end on Windows; `[media-ml]` optional. |
+
+
+## 3. LLM Model Selection and Evidence (2026-12-01)
+
+| Provider function | Configured model | Current evidence | Live model confirmation |
+|---|---|---|---|
+| DeepSeek generation | `deepseek-chat` | Fake SDK round-trip verifies tool args, non-thinking request flag, and reasoning redaction (`test_llm_adapters.py`). | **UNVERIFIED**; provider smoke is opt-in and no key/request was used. |
+| Gemini route / judge | `gemini-2.5-flash` | Fake SDK structured route and judge responses pass schema validation (`test_core_and_llm.py`). | **UNVERIFIED**; configured name does not prove account availability or returned model. |
+| Gemini embeddings | `gemini-embedding-001`, `EMBEDDING_DIM=768` | Fake SDK batch test checks three inputs produce three normalized 768-dimensional vectors (`test_core_and_llm.py`). | **UNVERIFIED**; no real embedding request or corpus re-index was performed. Embedding 2 is not selected. |
+| Tavily / LangSmith | API key only; no model | CLI connectivity probes are explicitly opt-in and outputs contain status only. | **UNVERIFIED**; no key or network probe was used. |
+
+These are configuration and fake-SDK compatibility checks. They do not establish provider quota, account access, or live model identity.

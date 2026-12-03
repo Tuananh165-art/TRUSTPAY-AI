@@ -74,7 +74,7 @@ _FILENAME_MOCK_RECEIPTS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 _MERCHANT_RE = re.compile(
-    r"(?:c[uử]a\s*h[aà]ng|đ[oơ]n\s*v[iị]|shop|merchant|nh[aà]\s*b[aá]n)\s*[:\-]\s*(.+)",
+    r"(?:c[uử?]a\s*h[aà?]ng|đ[oơ]n\s*v[iị]|shop|merchant|nh[aà]\s*b[aá]n)\s*[:\-]\s*(.+)",
     re.IGNORECASE,
 )
 _ORDER_REF_RE = re.compile(
@@ -108,7 +108,7 @@ class OCRField(BaseModel):
 
 
 class OCRResult(BaseModel):
-    engine_mode: Literal["paddleocr", "mock_ocr", "paddleocr_deepseek", "gemini_vision"]
+    engine_mode: Literal["paddleocr", "mock_ocr", "paddleocr_deepseek", "gemini_vision", "unavailable"]
     image_category: Literal["invoice", "general_image"] = "invoice"
     ai_description: str | None = None
     ai_assessment: str | None = None
@@ -540,49 +540,39 @@ class InvoiceOCRService:
         if self._ocr_engine is None:
             if create_pipeline is not None:
                 try:
-                    self._ocr_engine = create_pipeline(
-                        pipeline="OCR",
-                        engine_config={"run_mode": "paddle"},
-                    )
+                    self._ocr_engine = create_pipeline(pipeline="OCR", engine_config={"run_mode": "paddle"})
                 except Exception:
                     self._ocr_engine = None
             if self._ocr_engine is None and PaddleOCR is not None:
-                lang = self._settings.OCR_LANG or "vi"
-                self._ocr_engine = PaddleOCR(lang=lang)
+                self._ocr_engine = PaddleOCR(lang=self._settings.OCR_LANG or "vi")
         return self._ocr_engine
 
     def _run_paddleocr(self, data: bytes) -> list[tuple[str, float]] | None:
-        engine = self._get_ocr_engine()
-        if engine is None or cv2 is None or np is None or not data:
+        if cv2 is None or np is None or not data:
             return None
         try:
+            engine = self._get_ocr_engine()
+            if engine is None:
+                return None
             arr = np.frombuffer(data, dtype=np.uint8)
             mat = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if mat is None:
                 return None
             lines: list[tuple[str, float]] = []
-
             if hasattr(engine, "predict"):
-                raw_results = list(engine.predict(mat))
-                if raw_results:
-                    res0 = raw_results[0]
-                    texts = res0.get("rec_texts", [])
-                    scores = res0.get("rec_scores", [])
-                    for text, score in zip(texts, scores):
-                        t = str(text).strip()
-                        if t:
-                            lines.append((t, max(0.0, min(1.0, float(score)))))
+                for result in engine.predict(mat):
+                    for text, score in zip(result.get("rec_texts", []), result.get("rec_scores", [])):
+                        text_val = str(text).strip()
+                        if text_val:
+                            lines.append((text_val, max(0.0, min(1.0, float(score)))))
             elif hasattr(engine, "ocr"):
-                raw_res = engine.ocr(mat, cls=True)
-                for block in raw_res or []:
+                for block in engine.ocr(mat, cls=True) or []:
                     for entry in block or []:
                         if len(entry) >= 2 and isinstance(entry[1], (list, tuple)) and len(entry[1]) >= 2:
                             text_val = str(entry[1][0]).strip()
-                            conf_val = float(entry[1][1])
                             if text_val:
-                                lines.append((text_val, max(0.0, min(1.0, conf_val))))
-
-            return lines or None
+                                lines.append((text_val, max(0.0, min(1.0, float(entry[1][1])))))
+            return lines
         except Exception:
             return None
 
@@ -727,7 +717,7 @@ class InvoiceOCRService:
 
         # 2. Real image data: try Gemini Multimodal Vision first
         if data:
-            gemini_data = self._analyze_with_gemini_vision(data, mime_type=mime_type)
+            gemini_data = self._analyze_with_gemini_vision(data, mime_type=mime_type) if self._settings.AI_PROVIDER_MODE == "real" else None
             if gemini_data:
                 # If classified as general_image or has invoice data
                 if (
@@ -747,7 +737,7 @@ class InvoiceOCRService:
             # 3. Try PaddleOCR + DeepSeek
             paddle_lines = self._run_paddleocr(data)
             if paddle_lines:
-                deepseek_data = self._parse_with_deepseek(paddle_lines)
+                deepseek_data = self._parse_with_deepseek(paddle_lines) if self._settings.AI_PROVIDER_MODE == "real" else None
                 if deepseek_data:
                     return _build_ocr_result_from_deepseek(
                         deepseek_data,
@@ -765,17 +755,17 @@ class InvoiceOCRService:
 
             # If real image data is provided but no text detected and Gemini didn't classify as invoice:
             return OCRResult(
-                engine_mode="paddleocr",
+                engine_mode="paddleocr" if paddle_lines is not None else "unavailable",
                 image_category="general_image",
-                ai_description="Ảnh chụp thông thường, không phát hiện thấy văn bản hóa đơn hoặc mã QR thanh toán.",
-                ai_assessment="Không tìm thấy thông tin hóa đơn thanh toán trên ảnh.",
+                ai_description="Không tìm thấy văn bản hóa đơn trên ảnh." if paddle_lines is not None else "Không thể phân tích ảnh lúc này.",
+                ai_assessment="Vui lòng kiểm tra lại nội dung ảnh.",
                 merchant_name=None,
                 amount_vnd=None,
                 items=[],
                 fields=[],
                 raw_snippet="",
-                mismatch_warnings=[],
-                requires_user_review=False,
+                mismatch_warnings=[] if paddle_lines is not None else ["OCR_UNAVAILABLE"],
+                requires_user_review=paddle_lines is None,
             )
 
         # 4. Synthetic test fallback (only when data is empty b"" and no text_hint)
@@ -812,7 +802,8 @@ class InvoiceOCRService:
 
         # 2. Real image data: try Gemini Multimodal Vision first
         if data:
-            gemini_data = await asyncio.to_thread(self._analyze_with_gemini_vision, data, mime_type)
+            gemini_data = (await asyncio.to_thread(self._analyze_with_gemini_vision, data, mime_type)
+                           if self._settings.AI_PROVIDER_MODE == "real" else None)
             if gemini_data:
                 if (
                     str(gemini_data.get("image_category", "")).lower() == "general_image"
@@ -831,7 +822,8 @@ class InvoiceOCRService:
             # 3. Try PaddleOCR + DeepSeek
             paddle_lines = await asyncio.to_thread(self._run_paddleocr, data)
             if paddle_lines:
-                deepseek_data = await self._parse_with_deepseek_async(paddle_lines)
+                deepseek_data = (await self._parse_with_deepseek_async(paddle_lines)
+                                 if self._settings.AI_PROVIDER_MODE == "real" else None)
                 if deepseek_data:
                     return _build_ocr_result_from_deepseek(
                         deepseek_data,
@@ -849,17 +841,17 @@ class InvoiceOCRService:
 
             # Real image with no text detected: general_image
             return OCRResult(
-                engine_mode="paddleocr",
+                engine_mode="paddleocr" if paddle_lines is not None else "unavailable",
                 image_category="general_image",
-                ai_description="Ảnh chụp thông thường, không phát hiện thấy văn bản hóa đơn hoặc mã QR thanh toán.",
-                ai_assessment="Không tìm thấy thông tin hóa đơn thanh toán trên ảnh.",
+                ai_description="Không tìm thấy văn bản hóa đơn trên ảnh." if paddle_lines is not None else "Không thể phân tích ảnh lúc này.",
+                ai_assessment="Vui lòng kiểm tra lại nội dung ảnh.",
                 merchant_name=None,
                 amount_vnd=None,
                 items=[],
                 fields=[],
                 raw_snippet="",
-                mismatch_warnings=[],
-                requires_user_review=False,
+                mismatch_warnings=[] if paddle_lines is not None else ["OCR_UNAVAILABLE"],
+                requires_user_review=paddle_lines is None,
             )
 
         # 4. Synthetic test fallback (only when data is empty b"" and no text_hint)

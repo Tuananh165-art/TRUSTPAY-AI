@@ -1,5 +1,6 @@
 """Media validation, Vietnamese STT, Invoice OCR, and EMVCo VietQR parsing."""
 
+from app.media.stt import STTResult, VietnameseSTTService, normalize_vietnamese_spoken_text
 from app.media.ocr import InvoiceOCRService, OCRField, OCRResult
 from app.media.qr import (
     VietQRParseResult,
@@ -9,7 +10,6 @@ from app.media.qr import (
     crc16_ccitt_false,
     parse_emvco_tlv,
 )
-from app.media.stt import STTResult, VietnameseSTTService, normalize_vietnamese_spoken_text
 from app.media.validators import (
     ALLOWED_AUDIO_MIMES,
     ALLOWED_IMAGE_MIMES,

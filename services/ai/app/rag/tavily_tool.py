@@ -124,7 +124,7 @@ class TavilySearchResponse(BaseModel):
 
 
 class TavilyPublicSearchTool:
-    """Bounded public-web search tool with PII firewall, 180s cache, and deterministic mock fallback."""
+    """Bounded public-web search with a PII firewall and 180s cache."""
 
     def __init__(
         self,
@@ -277,6 +277,7 @@ class TavilyPublicSearchTool:
             )
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        provider_mode: Literal["mock", "real"] = "real" if self.api_key or self._client else "mock"
         if self.cache is not None:
             cached = await self.cache.get(
                 ns="tavily",
@@ -285,7 +286,7 @@ class TavilyPublicSearchTool:
                 locale=locale,
                 payload_or_hash=query,
             )
-            if isinstance(cached, dict) and "results" in cached:
+            if isinstance(cached, dict) and "results" in cached and cached.get("provider_mode") == provider_mode:
                 items = [TavilySearchItem.model_validate(x) for x in cached["results"]]
                 return TavilySearchResponse(
                     status="ok",
@@ -294,25 +295,25 @@ class TavilyPublicSearchTool:
                     evidence=self._to_evidence_refs(items, now_iso),
                     cache_hit=True,
                     calls_used=calls_used_in_run,
-                    provider_mode=cached.get("provider_mode", "mock"),
+                    provider_mode=provider_mode,
                 )
 
-        provider_mode: Literal["mock", "real", "degraded"] = "mock"
-        if not self.api_key and self._client is None:
+        if provider_mode == "mock":
             items = self._mock_results(query)
         else:
             try:
                 items = await self._call_live_tavily(query)
-                provider_mode = "real"
             except Exception as exc:
                 log_event(
                     _LOGGER,
                     30,
-                    "tavily_live_fallback",
+                    "tavily_live_unavailable",
                     error_type=type(exc).__name__,
                 )
-                items = self._mock_results(query)
-                provider_mode = "degraded"
+                return TavilySearchResponse(
+                    status="degraded", query=query, provider_mode="degraded",
+                    calls_used=calls_used_in_run + 1,
+                )
 
         items = items[:MAX_TAVILY_RESULTS]
         if self.cache is not None:
@@ -330,7 +331,7 @@ class TavilyPublicSearchTool:
             )
 
         return TavilySearchResponse(
-            status="ok" if provider_mode != "degraded" else "degraded",
+            status="ok",
             query=query,
             results=items,
             evidence=self._to_evidence_refs(items, now_iso),

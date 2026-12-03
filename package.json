@@ -9,6 +9,8 @@
     "pnpm": ">=9.0.0"
   },
   "scripts": {
+    "dev": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/trustpay.ps1 dev",
+    "dev:stop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/trustpay.ps1 down",
     "dev:web": "pnpm --filter @trustpay/web dev",
     "build:web": "pnpm --filter @trustpay/web build",
     "lint:web": "pnpm --filter @trustpay/web lint",

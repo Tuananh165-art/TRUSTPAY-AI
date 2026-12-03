@@ -637,13 +637,6 @@ class IngestionService:
                     # A newer version already exists; keep incoming older version non-latest
                     effective_is_latest = False
                 elif other.version < version and other.is_latest and effective_is_latest:
-                    await self._repo.upsert_knowledge_document(
-                        other.tenant_id,
-                        other.owner_id,
-                        other.model_copy(
-                            update={"is_latest": False, "updated_at": utc_now()}
-                        ),
-                    )
                     superseded_ids.append(other.id)
 
         # Chunk & embed BEFORE persisting document/chunks
@@ -663,6 +656,10 @@ class IngestionService:
                 raise ValidationAppError(
                     f"Embedding dimension mismatch: expected {embed_res.dimensions}, got {len(vec)}"
                 )
+        if embed_res.dimensions != 768:
+            raise ValidationAppError(
+                f"Embedding dimension mismatch: database requires 768, got {embed_res.dimensions}"
+            )
 
         doc_record = KnowledgeDocumentRecord(
             id=doc_id,
@@ -682,8 +679,6 @@ class IngestionService:
             corpus_source=corpus_source,
             metadata=merged_meta,
         )
-        await self._repo.upsert_knowledge_document(tenant_id, owner_id, doc_record)
-
         chunk_records = [
             KnowledgeChunkRecord(
                 id=f"{doc_id}:v{version}:c{span.chunk_index}",
@@ -700,14 +695,14 @@ class IngestionService:
                 version=version,
                 is_latest=effective_is_latest,
                 embedding=vec,
-                embedding_model=embed_res.model_id,
+                embedding_model=f"{embed_res.provider_mode}:{embed_res.model_id}",
                 embedding_dim=embed_res.dimensions,
                 metadata={"token_estimate": span.token_estimate},
             )
             for span, vec in zip(spans, embed_res.vectors)
         ]
-        count = await self._repo.upsert_knowledge_chunks(
-            tenant_id, owner_id, doc_id, chunk_records
+        count = await self._repo.publish_knowledge_version(
+            tenant_id, owner_id, superseded_ids, doc_record, chunk_records
         )
 
         if self._cache is not None:

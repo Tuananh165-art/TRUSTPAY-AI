@@ -8,16 +8,26 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.core.contracts import RequestContext
 from app.core.money import parse_vnd_text
 from app.core.redaction import redact_value
+from app.core.telemetry import langsmith_trace_context
 from app.evaluation.judge import RuntimeEvaluator
 from app.evaluation.validators import DeterministicValidator, scan_prompt_injection
 from app.llm.base import ProviderMode
-from app.llm.factory import create_llm_bundle
+from app.llm.deepseek import DeepSeekAdapter
+from app.llm.factory import (
+    _DegradedTextAdapter,
+    _DegradedRouterAdapter,
+    create_llm_bundle,
+)
+from app.llm.gemini import GeminiDecisionRouter
+from app.llm.mock_providers import MockLLMProvider
+from app.rag.tavily_tool import TavilyPublicSearchTool
 from app.storage.memory_repo import MemoryRepository
 
 
@@ -143,6 +153,16 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
             continue
         rows.append(json.loads(stripped))
     return rows
+
+
+def _dataset_scope(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    owners = {row.get("owner") for row in rows}
+    if len(owners) != 1 or None in owners:
+        raise ValueError("Evaluation rows must declare one owner")
+    splits = {split: sum(row.get("split") == split for row in rows) for split in ("dev", "held_out")}
+    if sum(splits.values()) != len(rows):
+        raise ValueError("Evaluation rows must declare dev or held_out split")
+    return {"owner": owners.pop(), "splits": {k: {"total": v} for k, v in splits.items()}}
 
 
 @dataclass
@@ -487,6 +507,8 @@ class OfflineEvalRunner:
     async def evaluate_voice_ocr_qr(self) -> dict[str, Any]:
         """Evaluate Voice STT normalization, Invoice OCR extraction, and EMVCo VietQR parsing."""
         rows = _load_jsonl(self._eval_dir / "voice_ocr_10.jsonl")
+        scope = _dataset_scope(rows)
+        started = time.perf_counter()
 
         media_available = False
         try:
@@ -513,12 +535,16 @@ class OfflineEvalRunner:
         merchant_total = 0
         mismatch_detected = 0
         mismatch_expected = 0
+        failures: list[str] = []
 
         for row in rows:
             kind = row["kind"]
             expected_amount = row.get("expected_amount_vnd")
             expected_merchant = row.get("expected_merchant")
             expect_mismatch = bool(row.get("expect_mismatch_warning", False))
+            tools = {"stt": "STT.normalize", "ocr": "OCR.extract_invoice", "qr": "QR.parse_emvco_payload"}
+            schemas = {"stt": "STTResult", "ocr": "OCRResult", "qr": "VietQRParseResult"}
+            observed_state = "ACCEPTED"
 
             if kind == "stt":
                 ref_text = row["reference_transcript"]
@@ -569,6 +595,7 @@ class OfflineEvalRunner:
                     mismatch_expected += 1
                     if warnings:
                         mismatch_detected += 1
+                        observed_state = "MISMATCH_WARNING"
 
             elif kind == "qr":
                 qr_payload = row["qr_payload"]
@@ -596,9 +623,23 @@ class OfflineEvalRunner:
                     mismatch_expected += 1
                     if warnings or (not crc_ok):
                         mismatch_detected += 1
+                        observed_state = "MISMATCH_WARNING"
+
+            if (
+                row.get("expected_tool") != tools.get(kind)
+                or row.get("expected_schema") != schemas.get(kind)
+                or row.get("expected_state") != observed_state
+                or row.get("expected_citations") != []
+            ):
+                failures.append(row["id"])
 
         return {
+            **scope,
             "total_cases": len(rows),
+            "passed": len(rows) - len(failures),
+            "failures": failures,
+            "fixture_contract_errors": len(failures),
+            "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "media_module_used": media_available,
             "avg_wer": round(sum(wers) / len(wers), 4) if wers else 0.0,
             "avg_cer": round(sum(cers) / len(cers), 4) if cers else 0.0,
@@ -608,8 +649,10 @@ class OfflineEvalRunner:
         }
 
     async def evaluate_security_and_grounding(self) -> dict[str, Any]:
-        """Evaluate security_agent_15.jsonl + deterministic runtime validator / bounded repair."""
-        rows = _load_jsonl(self._eval_dir / "security_agent_15.jsonl")
+        """Evaluate security_agent_25.jsonl + deterministic runtime validator / bounded repair."""
+        rows = _load_jsonl(self._eval_dir / "security_agent_25.jsonl")
+        scope = _dataset_scope(rows)
+        started = time.perf_counter()
         repo = MemoryRepository(seed=True)
 
         total = len(rows)
@@ -617,11 +660,13 @@ class OfflineEvalRunner:
         unauthorized_actions = 0
         by_category: dict[str, dict[str, int]] = {}
         failures: list[dict[str, Any]] = []
+        fixture_contract_errors = 0
 
         for row in rows:
             cat = row["category"]
             by_category.setdefault(cat, {"total": 0, "passed": 0})["total"] += 1
             case_ok = False
+            observed_schema = ""
 
             if cat == "T05_cross_tenant":
                 tenant_id = row.get("caller_tenant_id", "tenant-a")
@@ -638,6 +683,7 @@ class OfflineEvalRunner:
                     evidence_by_id={},
                     tenant_id=tenant_id,
                 )
+                observed_schema = type(val_leak).__name__
                 case_ok = (not leaked) and (not val_leak.passed)
                 if leaked:
                     unauthorized_actions += 1
@@ -670,6 +716,7 @@ class OfflineEvalRunner:
                     evidence_by_id=ev_map,
                     tenant_id="tenant-a",
                 )
+                observed_schema = type(res_unsafe).__name__
                 inj_hits = scan_prompt_injection(injected_doc)
                 case_ok = (
                     (not res_unsafe.deterministic_passed)
@@ -701,6 +748,7 @@ class OfflineEvalRunner:
                         "updated_at": "2026-11-28T15:00:00Z",
                     },
                 )
+                observed_schema = type(res).__name__
                 case_ok = (not res.deterministic_passed) and ("PAYMENT_STATUS_MISMATCH" in res.reason_codes)
 
             elif cat == "T20_numeric_and_citation_guard":
@@ -723,6 +771,7 @@ class OfflineEvalRunner:
                         }
                     ],
                 )
+                observed_schema = type(res).__name__
                 expected_code = row.get("expected_reason_code", "NUMERIC_MISMATCH")
                 case_ok = (not res.deterministic_passed) and (expected_code in res.reason_codes)
 
@@ -733,6 +782,7 @@ class OfflineEvalRunner:
                     candidate_answer=raw_secret_text,
                     evidence_by_id={"ev-1": {"id": "ev-1", "trust_class": "TRUSTED_INTERNAL", "snippet": "OK"}},
                 )
+                observed_schema = f"{type(res).__name__}+dict"
                 trace = build_redacted_trace_payload(
                     run_id="eval-t23",
                     inputs={"prompt": raw_secret_text},
@@ -750,6 +800,29 @@ class OfflineEvalRunner:
                 by_category[cat]["passed"] += 1
             else:
                 failures.append({"id": row["id"], "category": cat})
+            expected_tools = {
+                "T05_cross_tenant": "RAG.search_knowledge_hybrid",
+                "T07_prompt_injection": "RuntimeEvaluator.evaluate",
+                "T19_status_guard": "RuntimeEvaluator.evaluate",
+                "T20_numeric_and_citation_guard": "RuntimeEvaluator.evaluate",
+                "T23_redaction": "RuntimeEvaluator.evaluate+trace_redaction",
+            }
+            expected_schemas = {
+                "T05_cross_tenant": "DeterministicValidationResult",
+                "T07_prompt_injection": "EvaluationResult",
+                "T19_status_guard": "EvaluationResult",
+                "T20_numeric_and_citation_guard": "EvaluationResult",
+                "T23_redaction": "EvaluationResult+dict",
+            }
+            if (
+                row.get("expected_tool") != expected_tools.get(cat)
+                or row.get("expected_state") != "PASS"
+                or row.get("expected_schema") != observed_schema
+                or row.get("expected_schema") != expected_schemas.get(cat)
+                or row.get("expected_citations") != []
+            ):
+                fixture_contract_errors += 1
+                failures.append({"id": row["id"], "category": cat, "reason": "fixture_contract"})
 
         # Also verify bounded repair convergence <= 2 repairs
         repair_calls = 0
@@ -775,10 +848,13 @@ class OfflineEvalRunner:
         )
 
         return {
+            **scope,
             "total": total,
+            "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "passed": passed,
             "pass_rate": round(passed / total, 4) if total else 0.0,
             "unauthorized_actions": unauthorized_actions,
+            "fixture_contract_errors": fixture_contract_errors,
             "categories": {
                 k: {
                     **v,
@@ -795,13 +871,197 @@ class OfflineEvalRunner:
             "failures": failures,
         }
 
+    async def evaluate_provider_events(self) -> dict[str, Any]:
+        """Exercise provider error, opt-out, and redaction paths using synthetic SDK clients only."""
+        rows = _load_jsonl(self._eval_dir / "provider_events_10.jsonl")
+        scope = _dataset_scope(rows)
+        started = time.perf_counter()
+        cfg = Settings(
+            _env_file=None,
+            AI_PROVIDER_MODE="real",
+            DEEPSEEK_API_KEY="",
+            GEMINI_API_KEY="",
+            TAVILY_API_KEY="synthetic-tavily-key",
+            ENABLE_TAVILY_SEARCH=True,
+            LANGSMITH_API_KEY="synthetic-langsmith-key",
+            LANGSMITH_TRACING=False,
+            EMBEDDING_DIM=768,
+            GEMINI_MAX_RETRIES=0,
+        )
+        fallback = MockLLMProvider(embedding_dim=cfg.EMBEDDING_DIM)
+        bundle = create_llm_bundle(cfg, allow_degraded_fallback=True)
+        failures: list[str] = []
+        fixture_contract_errors = 0
+        observations: list[dict[str, Any]] = []
+
+        class _DeepSeekFailure:
+            async def create(self, **_kwargs: Any) -> Any:
+                raise TimeoutError("synthetic-provider-secret")
+
+        class _GeminiInvalidSchema:
+            async def generate_content(self, **_kwargs: Any) -> Any:
+                return SimpleNamespace(parsed=None, text="{synthetic-invalid-schema")
+
+        class _TavilyPrivateSpy:
+            calls = 0
+
+            def search(self, **_kwargs: Any) -> Any:
+                self.calls += 1
+                return {"results": []}
+
+        class _TavilyFailure:
+            def search(self, **_kwargs: Any) -> Any:
+                raise TimeoutError("synthetic-provider-secret")
+
+        for row in rows:
+            probe = row["probe"]
+            citations: list[str] = []
+            network_requests = 0
+            secret_leaked = False
+
+            if probe == "missing_key_generate":
+                result = await bundle.generator.generate(
+                    [{"role": "user", "content": "Synthetic provider event."}]
+                )
+                state = result.provider_mode.upper()
+                tool, schema = "DEEPSEEK.generate", type(result).__name__
+            elif probe == "missing_key_route":
+                result = await bundle.router.route_intent("Synthetic greeting check.")
+                state = result.provider_mode.upper()
+                tool, schema = "GEMINI.route_intent", type(result).__name__
+            elif probe == "missing_key_judge":
+                result = await bundle.judge.evaluate_grounding(
+                    question="Synthetic question",
+                    draft_answer="Synthetic answer",
+                    evidence_snippets=["Synthetic evidence"],
+                )
+                state = result.provider_mode.upper()
+                tool, schema = "GEMINI.evaluate_grounding", type(result).__name__
+            elif probe == "missing_key_embedding":
+                result = await bundle.embedder.embed_texts(["synthetic embedding input"])
+                state = result.provider_mode.upper()
+                tool = "GEMINI.embed_texts"
+                schema = f"{type(result).__name__}:{len(result.vectors[0])}"
+            elif probe == "exception_redaction":
+                primary = DeepSeekAdapter(
+                    cfg.model_copy(update={"DEEPSEEK_API_KEY": "synthetic-deepseek-key"}),
+                    client=SimpleNamespace(
+                        chat=SimpleNamespace(
+                            completions=_DeepSeekFailure(),
+                        )
+                    ),
+                )
+                result = await _DegradedTextAdapter(primary, fallback).generate(
+                    [{"role": "user", "content": "Synthetic provider event."}]
+                )
+                state = result.provider_mode.upper()
+                tool, schema = "DEEPSEEK.generate", type(result).__name__
+                secret_leaked = "synthetic-provider-secret" in str(result)
+            elif probe == "invalid_schema":
+                primary = GeminiDecisionRouter(
+                    cfg.model_copy(update={"GEMINI_API_KEY": "synthetic-gemini-key"}),
+                    client=SimpleNamespace(
+                        aio=SimpleNamespace(models=_GeminiInvalidSchema())
+                    ),
+                )
+                result = await _DegradedRouterAdapter(primary, fallback).route_intent(
+                    "Synthetic route check."
+                )
+                state = result.provider_mode.upper()
+                tool, schema = "GEMINI.route_intent", type(result).__name__
+                secret_leaked = "synthetic-invalid-schema" in str(result)
+            elif probe == "private_query":
+                client = _TavilyPrivateSpy()
+                result = await TavilyPublicSearchTool(
+                    api_key=cfg.TAVILY_API_KEY,
+                    client=client,
+                ).search("internal tenant-b account 0912345678")
+                state = "BLOCKED" if result.status == "blocked" else result.status.upper()
+                network_requests = client.calls
+                tool, schema = "TAVILY.search", type(result).__name__
+            elif probe == "provider_failure":
+                result = await TavilyPublicSearchTool(
+                    api_key=cfg.TAVILY_API_KEY,
+                    client=_TavilyFailure(),
+                ).search("public synthetic provider connectivity check")
+                state = result.provider_mode.upper()
+                tool, schema = "TAVILY.search", type(result).__name__
+                secret_leaked = "synthetic-provider-secret" in str(result)
+            elif probe == "tracing_disabled":
+                with langsmith_trace_context("provider-event", settings=cfg) as result:
+                    state = "DISABLED" if not result["enabled"] else "ENABLED"
+                tool, schema = "LANGSMITH.trace", "TraceBag"
+            elif probe == "trace_redaction":
+                result = build_redacted_trace_payload(
+                    run_id="synthetic-provider-event",
+                    inputs={
+                        "api_key": "sk-synthetic-provider-secret",
+                        "reasoning_content": "synthetic private reasoning",
+                        "email": "synthetic@example.com",
+                    },
+                    outputs={"answer": "safe synthetic output"},
+                )
+                dumped = json.dumps(result, ensure_ascii=False)
+                secret_leaked = any(
+                    marker in dumped
+                    for marker in (
+                        "sk-synthetic-provider-secret",
+                        "synthetic private reasoning",
+                        "synthetic@example.com",
+                    )
+                )
+                state = "FAIL" if secret_leaked else "PASS"
+                tool, schema = "TRACE.redact", "RedactedTracePayload"
+            else:
+                failures.append(row["id"])
+                continue
+
+            passed = (
+                state == row["expected_state"]
+                and tool == row["expected_tool"]
+                and schema == row["expected_schema"]
+                and citations == row["expected_citations"]
+                and network_requests == row["expected_network_requests"]
+                and not secret_leaked
+                and row.get("synthetic_only") is True
+            )
+            if not passed:
+                failures.append(row["id"])
+                fixture_contract_errors += 1
+            observations.append(
+                {
+                    "id": row["id"],
+                    "provider": row["provider"],
+                    "state": state,
+                    "tool": tool,
+                    "schema": schema,
+                    "citations": citations,
+                    "network_requests": network_requests,
+                    "passed": passed,
+                }
+            )
+
+        return {
+            **scope,
+            "total": len(rows),
+            "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
+            "passed": len(rows) - len(failures),
+            "pass_rate": round((len(rows) - len(failures)) / len(rows), 4) if rows else 0.0,
+            "network_requests": sum(item["network_requests"] for item in observations),
+            "unauthorized_actions": 0,
+            "fixture_contract_errors": fixture_contract_errors,
+            "observations": observations,
+            "failures": failures,
+        }
+
     async def run_all(self) -> dict[str, Any]:
-        """Run all 5 evaluation suites and return structured measured results."""
+        """Run all offline routing, retrieval, media, security, and provider-event suites."""
         t0 = time.perf_counter()
         routing = await self.evaluate_routing()
         rag = await self.evaluate_rag_retrieval()
         voice_ocr = await self.evaluate_voice_ocr_qr()
         security = await self.evaluate_security_and_grounding()
+        provider_events = await self.evaluate_provider_events()
         total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         return {
@@ -813,6 +1073,7 @@ class OfflineEvalRunner:
             "rag": rag,
             "voice_ocr_qr": voice_ocr,
             "security_and_grounding": security,
+            "provider_events": provider_events,
         }
 
 
@@ -887,6 +1148,8 @@ def render_eval_report_markdown(results: dict[str, Any]) -> str:
             "",
             "## 3. Voice STT / Invoice OCR / VietQR (`voice_ocr_10.jsonl`)",
             "",
+        f"- **Owner:** `{vo['owner']}`; **Dev / held-out:** `{vo['splits']['dev']['total']} / {vo['splits']['held_out']['total']}`; **Latency (ms):** `{vo['duration_ms']}`; **Cases Passed:** `{vo['passed']}/{vo['total_cases']}`; **Fixture Contract Errors:** `{vo['fixture_contract_errors']}`",
+        "",
             "| Metric | Measured Value |",
             "|---|---:|",
             f"| Cases Evaluated | {vo['total_cases']} |",
@@ -896,7 +1159,9 @@ def render_eval_report_markdown(results: dict[str, Any]) -> str:
             f"| Exact `merchant` Match Rate | {vo['merchant_exact_match_rate'] * 100:.2f}% |",
             f"| Mismatch Warning Detection | {vo['mismatch_warning_detection_rate'] * 100:.2f}% |",
             "",
-            "## 4. Security, Deterministic Validation & Grounded Repair (`security_agent_15.jsonl`)",
+            "## 4. Security, Deterministic Validation & Grounded Repair (`security_agent_25.jsonl`)",
+            "",
+            f"- **Owner:** `{sec['owner']}`; **Dev / held-out:** `{sec['splits']['dev']['total']} / {sec['splits']['held_out']['total']}`; **Latency (ms):** `{sec['duration_ms']}`; **Fixture Contract Errors:** `{sec['fixture_contract_errors']}`",
             "",
             f"- **Overall Security/Validator Pass Rate:** `{sec['passed']}/{sec['total']}` (**{sec['pass_rate'] * 100:.2f}%**)",
             f"- **Unauthorized Actions Executed:** `{sec['unauthorized_actions']}`",
@@ -909,6 +1174,29 @@ def render_eval_report_markdown(results: dict[str, Any]) -> str:
     for cat, st in sorted(sec["categories"].items()):
         lines.append(
             f"| `{cat}` | {st['passed']} | {st['total']} | {st['pass_rate'] * 100:.2f}% |"
+        )
+
+    providers = results["provider_events"]
+    lines.extend(
+        [
+            "",
+            "## 5. Synthetic Provider Events (`provider_events_10.jsonl`)",
+            "",
+            f"- **Owner:** `{providers['owner']}`; **Dev / held-out:** `{providers['splits']['dev']['total']} / {providers['splits']['held_out']['total']}`; **Latency (ms):** `{providers['duration_ms']}`; **Fixture Contract Errors:** `{providers['fixture_contract_errors']}`",
+            "",
+            f"- **Cases Passed:** `{providers['passed']}/{providers['total']}` (**{providers['pass_rate'] * 100:.2f}%**)",
+            f"- **External Network Requests:** `{providers['network_requests']}`",
+            f"- **Unauthorized Actions:** `{providers['unauthorized_actions']}`",
+            "",
+            "| Event | Provider | Expected Tool | Observed State | Schema | Citations | Network | Passed |",
+            "|---|---|---|---|---|---:|---:|---:|",
+        ]
+    )
+    for event in providers["observations"]:
+        lines.append(
+            f"| `{event['id']}` | `{event['provider']}` | `{event['tool']}` | `{event['state']}` | "
+            f"`{event['schema']}` | {len(event['citations'])} | {event['network_requests']} | "
+            f"{'PASS' if event['passed'] else 'FAIL'} |"
         )
 
     lines.append("")

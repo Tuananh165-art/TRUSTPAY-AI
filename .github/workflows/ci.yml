@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  APP_ENV: development
+  AI_PROVIDER_MODE: mock
+  COMPOSE_AI_PROVIDER_MODE: mock
+  PAYMENT_MODE: mock
+  ENABLE_LIVE_PAYMENTS: "false"
+  STORAGE_BACKEND: memory
+  ENABLE_TAVILY_SEARCH: "false"
+  ENABLE_TYPESAFE_CHAT_ROUTING: "false"
+  LANGSMITH_TRACING: "false"
+  NEXT_PUBLIC_TRUSTPAY_PROFILE: demo
+  NEXT_TELEMETRY_DISABLED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  backend:
+    name: AI, contracts and offline evaluation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.13"
+          python-version: "3.12.12"
+          enable-cache: true
+          cache-dependency-glob: services/ai/uv.lock
+      - name: Install locked dependencies
+        run: uv sync --locked --project services/ai
+      - name: Test the mock stack and contracts
+        run: uv run --locked --project services/ai pytest services/ai/tests -m "not integration and not media_cpu" --junitxml=.cache/ci/backend.xml
+      - name: Generate offline evaluation report
+        run: >
+          uv run --locked --project services/ai python scripts/eval/run_eval.py
+          --output-json .cache/ci/eval.json --output-report .cache/ci/eval.md
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: backend-and-offline-eval
+          path: .cache/ci/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web:
+    name: Web build and browser smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "22.14.0"
+          package-manager-cache: false
+      - name: Install locked web dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      - name: Validate web, contracts and Compose
+        run: |
+          pnpm contracts:validate
+          pnpm typecheck:web
+          pnpm lint:web
+          pnpm test:web
+          pnpm build:web
+      - name: Validate Compose with the mock template
+        run: |
+          test ! -e .env
+          cp .env.example .env
+          trap 'rm -- .env' EXIT
+          docker compose config --quiet
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.13"
+          python-version: "3.12.12"
+          enable-cache: true
+          cache-dependency-glob: services/ai/uv.lock
+      - name: Install locked backend and Chromium
+        run: |
+          uv sync --locked --project services/ai
+          pnpm --filter @trustpay/web exec playwright install --with-deps chromium
+      - name: Run browser tests against the built web app
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/0
+        run: bash scripts/ci/smoke-web.sh
+      - name: Upload browser diagnostics on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: browser-diagnostics
+          path: |
+            .cache/ci-stack
+            apps/web/test-results
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

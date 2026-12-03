@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import io
 import os
 import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
+from contextlib import redirect_stdout
 
 import httpx
 import pytest
@@ -18,10 +22,20 @@ from app.a2a.auth import (
     mint_a2a_service_token,
     validate_trusted_peer_url,
 )
+from app.clients.guardian_client import MockGuardianClient
+from app.clients import sales_a2a_client as sales_a2a_module
 from app.clients.sales_a2a_client import SalesA2AClient
 from app.core.errors import AppError, ProviderError
+from app.graphs.subgraphs import DomainStepExecutor, build_default_tool_registry
+from app.llm.mock_providers import MockLLMProvider
+from app.rag.pipeline import AgenticRAGPipeline
+from app.rag.retrieval import HybridRetriever
+from app.rag.tavily_tool import TavilyPublicSearchTool
+from app.storage.memory_repo import MemoryRepository
+from app.tools.registry import ToolBudgetTracker
 
 _AI_SERVICE_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _AI_SERVICE_DIR.parents[1]
 
 
 def _pick_free_port() -> int:
@@ -60,6 +74,120 @@ async def _wait_health(base_url: str, timeout_s: float = 15.0) -> dict:
 def test_ssrf_allowlist_rejects_untrusted_peers(bad_url: str) -> None:
     with pytest.raises(UntrustedPeerError):
         validate_trusted_peer_url(bad_url, allowed_peers=["http://127.0.0.1:8002"])
+
+
+@pytest.mark.asyncio
+async def test_smoke_a2a_report_includes_runtime_sdk_version_and_quote_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _REPO_ROOT / "scripts" / "smoke" / "smoke_a2a.py"
+    spec = importlib.util.spec_from_file_location("trustpay_smoke_a2a", path)
+    assert spec is not None and spec.loader is not None
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    monkeypatch.setenv("A2A_SHARED_SECRET", "synthetic-a2a-smoke-secret")
+
+    report = await smoke.run_smoke()
+
+    assert report["a2a_sdk_version"] == "1.3.1"
+    assert report["two_process_verified"] is True
+    assert report["positive_exchange"]["quotes"]
+    assert report["positive_exchange"]["evidence"]
+    assert report["negative_tests"]["unauthenticated_http_status"] == 401
+
+
+def test_smoke_cli_prints_report_on_legacy_windows_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _REPO_ROOT / "scripts" / "smoke" / "smoke_a2a.py"
+    spec = importlib.util.spec_from_file_location("trustpay_smoke_a2a_console", path)
+    assert spec is not None and spec.loader is not None
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+
+    async def fake_run_smoke():
+        return {"status": "PASS", "note": "đã xác minh"}
+
+    monkeypatch.setattr(smoke, "run_smoke", fake_run_smoke)
+    buffer = io.BytesIO()
+    console = io.TextIOWrapper(buffer, encoding="cp1252")
+    with redirect_stdout(console):
+        smoke.main()
+        console.flush()
+    assert b"\\u0111\\u00e3 x\\u00e1c minh" in buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a2a_timeout_returns_safe_partial(tenant_a_ctx) -> None:
+    repo = MemoryRepository(seed=True)
+    embedder = MockLLMProvider(embedding_dim=768)
+    rag = AgenticRAGPipeline(
+        HybridRetriever(repo, embedder),
+        TavilyPublicSearchTool(api_key=""),
+    )
+    registry = build_default_tool_registry(repo, rag, MockGuardianClient(repo=repo))
+
+    class _TimedOutSalesPeer:
+        async def request_catalog_quote(self, **_kwargs):  # type: ignore[no-untyped-def]
+            raise ProviderError("secret-free synthetic timeout", code="A2A_TIMEOUT")
+
+    executor = DomainStepExecutor(
+        repo=repo,
+        tool_registry=registry,
+        sales_a2a_client=_TimedOutSalesPeer(),  # type: ignore[arg-type]
+    )
+    result = await executor.execute_step(
+        tenant_a_ctx,
+        {"agent_id": "shopping", "step_id": "shopping-timeout"},
+        normalized_input="Tìm bàn phím",
+        parsed_budget_vnd=1_500_000,
+        budget_tracker=ToolBudgetTracker(),
+    )
+
+    agent_result = result["agent_result"]
+    assert agent_result["status"] == "completed"
+    assert result["quotes"]
+    assert agent_result["metrics"]["fallback_used"] is True
+    assert "sales_a2a_timeout" in agent_result["warnings"]
+    assert "synthetic timeout" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_a2a_client_timeout_is_bounded_and_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_discover(self, *, peer_url, httpx_client):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(name="synthetic-sales-peer")
+
+    class _TimedOutA2AClient:
+        async def send_message(self, _request, *, context):  # type: ignore[no-untyped-def]
+            captured["timeout"] = context.timeout
+            raise httpx.ReadTimeout("synthetic-secret-and-private-query")
+            yield  # pragma: no cover
+
+    async def fake_create_client(_card, *, client_config):  # type: ignore[no-untyped-def]
+        captured["streaming"] = client_config.streaming
+        captured["polling"] = client_config.polling
+        return _TimedOutA2AClient()
+
+    monkeypatch.setattr(SalesA2AClient, "discover_agent_card", fake_discover)
+    monkeypatch.setattr(sales_a2a_module, "create_client", fake_create_client)
+    client = SalesA2AClient(
+        base_url="http://127.0.0.1:8002",
+        allowed_peers=["http://127.0.0.1:8002"],
+        shared_secret="synthetic-a2a-secret",
+        timeout_seconds=1.25,
+    )
+
+    with pytest.raises(ProviderError) as exc:
+        await client.request_catalog_quote(
+            tenant_id="tenant-a",
+            query="keyboard",
+            request_id="req-timeout-test",
+            step_id="step-timeout-test",
+        )
+
+    assert exc.value.code == "A2A_TIMEOUT"
+    assert "synthetic-secret-and-private-query" not in str(exc.value)
+    assert captured == {"timeout": 1.25, "streaming": False, "polling": False}
 
 
 @pytest.mark.asyncio

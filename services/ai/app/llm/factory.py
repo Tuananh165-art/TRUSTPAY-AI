@@ -25,6 +25,7 @@ from app.llm.gemini import (
     GeminiJudgeAdapter,
 )
 from app.llm.mock_providers import MockLLMProvider
+from app.llm.typesafe import TypeSafeDecisionAdapter
 
 _LOGGER = get_logger("trustpay.ai.llm.factory")
 
@@ -133,6 +134,36 @@ class _DegradedJudgeAdapter(JudgeAdapter):
             return res.model_copy(update={"provider_mode": "degraded", "degraded_reason": reason})
 
 
+class _JevShoppingRouter(DecisionRouterAdapter):
+    def __init__(self, primary: DecisionRouterAdapter, jev: TypeSafeDecisionAdapter) -> None:
+        self._primary = primary
+        self._jev = jev
+
+    async def route_intent(
+        self,
+        user_message: str,
+        *,
+        context_summary: str = "",
+        locale: str = "vi-VN",
+    ) -> DecisionRouteResult:
+        routed = await self._primary.route_intent(
+            user_message, context_summary=context_summary, locale=locale
+        )
+        try:
+            choice = await self._jev.classify(user_message)
+        except Exception as exc:
+            log_event(_LOGGER, 30, "typesafe_chat_routing_unavailable", error_type=type(exc).__name__)
+            return routed
+        if choice.choice != "shopping" or choice.confidence < 0.85:
+            return routed
+        targets = list(dict.fromkeys([*routed.target_agents, "shopping"]))
+        return routed.model_copy(update={
+            "intent": "shopping" if routed.intent == "clarify" else routed.intent,
+            "target_agents": targets,
+            "model_id": f"{routed.model_id}+{choice.model_id}",
+        })
+
+
 @dataclass(frozen=True)
 class LLMBundle:
     generator: TextGenerationAdapter
@@ -167,13 +198,16 @@ def create_llm_bundle(
 
     deepseek = DeepSeekAdapter(cfg)
     gemini_router = GeminiDecisionRouter(cfg)
+    router: DecisionRouterAdapter = gemini_router
+    if cfg.ENABLE_TYPESAFE_CHAT_ROUTING:
+        router = _JevShoppingRouter(gemini_router, TypeSafeDecisionAdapter(cfg))
     gemini_embed = GeminiEmbeddingAdapter(cfg)
     gemini_judge = GeminiJudgeAdapter(cfg)
 
     if not allow_degraded_fallback:
         return LLMBundle(
             generator=deepseek,
-            router=gemini_router,
+            router=router,
             embedder=gemini_embed,
             judge=gemini_judge,
             provider_mode="real",
@@ -181,7 +215,7 @@ def create_llm_bundle(
 
     return LLMBundle(
         generator=_DegradedTextAdapter(deepseek, mock),
-        router=_DegradedRouterAdapter(gemini_router, mock),
+        router=_DegradedRouterAdapter(router, mock),
         embedder=_DegradedEmbeddingAdapter(gemini_embed, mock),
         judge=_DegradedJudgeAdapter(gemini_judge, mock),
         provider_mode="real",

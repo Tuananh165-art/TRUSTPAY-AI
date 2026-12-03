@@ -37,7 +37,8 @@ export interface ReadinessStatus {
   status: "ready" | "degraded";
   payment_mode: "mock" | "sepay_sandbox";
   ai_provider_mode: "mock" | "live";
-  storage_backend: "memory" | "postgres";
+  storage_backend: "memory" | "postgres" | "unknown";
+  storage_backend_configured?: "memory" | "postgres";
   degraded: boolean;
   dependencies: Record<string, string>;
   presence?: Record<string, boolean>;
@@ -56,12 +57,21 @@ export interface ChatRunHandle {
   status: "running" | "waiting_clarification" | "completed" | "failed";
 }
 
+export interface ChatRunEvaluation {
+  verdict: "pass" | "repair" | "abstain" | "review";
+  deterministic_passed: boolean;
+  reason_codes: string[];
+  repair_attempts_used: number;
+  provider_mode?: string;
+}
+
 export interface ChatRunState {
   run_id: string;
   thread_id: string;
   status: "running" | "waiting_clarification" | "completed" | "failed";
   final_answer_vi?: string | null;
   degraded?: boolean;
+  evaluation?: ChatRunEvaluation | null;
   clarification_prompt?: string | null;
   agent_results: AgentResult[];
   citations: EvidenceRef[];
@@ -273,9 +283,23 @@ export interface MediaExtractionResult {
 }
 
 const API_BASE = "/api/v1";
+export const COOKIE_SESSION_TOKEN = "cookie-session";
 
-function buildAuthHeaders(token?: string | null): Record<string, string> {
+export function buildAuthHeaders(
+  token?: string | null,
+  method = "GET",
+): Record<string, string> {
   if (!token) return {};
+  if (token === COOKIE_SESSION_TOKEN) {
+    if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()) || typeof document === "undefined") {
+      return {};
+    }
+    const csrfCookie = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("__Host-trustpay_csrf=") || part.startsWith("trustpay_csrf="));
+    return csrfCookie ? { "X-CSRF-Token": csrfCookie.slice(csrfCookie.indexOf("=") + 1) } : {};
+  }
   if (token.startsWith("demo-token-")) {
     return { "X-Demo-Token": token };
   }
@@ -311,7 +335,7 @@ async function apiFetch<T>(
 
   const headers: Record<string, string> = {
     Accept: "application/json",
-    ...buildAuthHeaders(token),
+    ...buildAuthHeaders(token, method),
   };
 
   if (idempotencyKey) {
@@ -332,6 +356,7 @@ async function apiFetch<T>(
     body: fetchBody,
     signal,
     cache: "no-store",
+    credentials: "same-origin",
   });
 
   const text = await res.text();
@@ -704,6 +729,7 @@ export function uploadImage(
   options?: {
     filename?: string;
     parseQr?: boolean;
+    qrOnly?: boolean;
     qrPayloadOverride?: string;
     expectedAmountVnd?: number;
     expectedMerchant?: string;
@@ -712,6 +738,7 @@ export function uploadImage(
   const formData = new FormData();
   formData.append("file", file, options?.filename || "receipt.png");
   formData.append("parse_qr", String(options?.parseQr ?? true));
+  if (options?.qrOnly) formData.append("qr_only", "true");
   if (options?.qrPayloadOverride) {
     formData.append("qr_payload_override", options.qrPayloadOverride);
   }

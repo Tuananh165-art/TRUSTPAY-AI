@@ -80,6 +80,7 @@ class DeepSeekAdapter(TextGenerationAdapter):
             "messages": sanitized_messages,
             "max_tokens": token_budget,
             "temperature": temperature,
+            "extra_body": {"thinking": {"type": "disabled"}},
         }
         if tools:
             kwargs["tools"] = tools

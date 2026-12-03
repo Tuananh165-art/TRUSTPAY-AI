@@ -69,3 +69,12 @@ Measured against a live local `uvicorn app.main:app` process over `/api/v1/catal
 
 - **M3 / Immutable File Boundary (`git status --short`):** Confirmed zero edits or creations in `PLAN.md`, `TRUSTPAY_AI_MASTER_PROMPT_CODEX.md`, `services/guardian/`, `services/protocol-adapter/`, `specs/003-agentpay/`, `docs/architecture/ap2-profile.md`, `docs/security/PAYMENT_SECURITY.md`, `docs/data/AML_DATA_CARD.md`, or `.env`.
 - **Secret Scan (`services/ai/app/**/*.py`, `apps/web/src/**/*.*`):** Zero hardcoded `sk-`, `AIza`, `tvly-`, or `lsv2_` credentials found.
+
+## 7. Fresh Incremental Checkpoint — A09.1 (2026-12-01)
+
+- **Checkout:** Windows, branch `main`, base `HEAD ad99c6c`; working tree remains dirty and uncommitted. Project venv Python `3.12.13`, pytest `9.2.0`; `PYTEST_ADDOPTS=-p no:cacheprovider`; temp/cache path under ignored `.cache`.
+- **Mode:** `APP_ENV=development`, `PAYMENT_MODE=mock`, `ENABLE_LIVE_PAYMENTS=false`, `AI_PROVIDER_MODE=mock`, `STORAGE_BACKEND=memory`, `LANGSMITH_TRACING=false`, Tavily disabled; provider credential variables blank. No network provider or payment service was called.
+- **Regression target:** from `services/ai`, `python -m pytest tests/test_e2e_integration_m1_m2.py -k mock_north_star_happy_deny_unknown -vv -q` → exit `0`, **1 passed, 3 deselected** (`1.04s`).
+- **Related suite:** `python -m pytest tests/test_e2e_integration_m1_m2.py tests/test_domain_agents_m2.py tests/test_sales_a2a_two_process.py tests/test_evaluation.py tests/test_evaluation_redaction.py -q` → exit `0`, **33 passed** (`9.78s`).
+- **Assertions:** zero provider calls before approval/rejection; one mock call to reach `PAID`; one reminder keyed by `paid_reminder:{order_ref}:{payment_id}`; timeout stays `UNKNOWN`, retry returns conflict, call count stays one, and no second reminder appears. No production change was needed because the existing mock seam satisfies these checks.
+- **TDD note:** initial attempts exposed test-fixture assumptions about reminder serialization, reject state, and the remaining sample budget. The assertions/fixture were aligned to the observed API contract and budget; no safety assertion was removed or weakened.

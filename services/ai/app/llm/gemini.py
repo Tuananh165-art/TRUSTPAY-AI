@@ -231,6 +231,10 @@ class GeminiEmbeddingAdapter(EmbeddingAdapter):
         self._client = client
         self._batch_size = max(1, batch_size)
 
+    @property
+    def embedding_revision(self) -> str:
+        return f"real:{self._settings.GEMINI_EMBEDDING_MODEL}"
+
     async def embed_texts(self, texts: list[str]) -> EmbeddingResult:
         if not texts:
             return EmbeddingResult(
@@ -259,7 +263,11 @@ class GeminiEmbeddingAdapter(EmbeddingAdapter):
                         resp = await asyncio.wait_for(
                             client.aio.models.embed_content(
                                 model=self._settings.GEMINI_EMBEDDING_MODEL,
-                                contents=batch,
+                                contents=(
+                                    [types.Content(parts=[types.Part(text=text)]) for text in batch]
+                                    if self._settings.GEMINI_EMBEDDING_MODEL.startswith("gemini-embedding-2")
+                                    else batch
+                                ),
                                 config=types.EmbedContentConfig(
                                     output_dimensionality=dim,
                                 ),
@@ -272,10 +280,14 @@ class GeminiEmbeddingAdapter(EmbeddingAdapter):
                                 "Embedding count mismatch from Gemini",
                                 code="GEMINI_EMBED_MISMATCH",
                             )
-                        batch_vectors = [
-                            _l2_normalize([float(x) for x in getattr(emb, "values", [])])
-                            for emb in embeddings
-                        ]
+                        raw_vectors = [[float(x) for x in getattr(emb, "values", [])] for emb in embeddings]
+                        if any(
+                            len(vector) != dim or not all(math.isfinite(value) for value in vector)
+                            or not any(value != 0 for value in vector)
+                            for vector in raw_vectors
+                        ):
+                            raise ProviderError("Invalid Gemini embedding vector", code="GEMINI_EMBED_INVALID")
+                        batch_vectors = [_l2_normalize(vector) for vector in raw_vectors]
                         break
                     except ProviderError:
                         raise

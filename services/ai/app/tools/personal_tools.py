@@ -164,14 +164,23 @@ async def create_paid_order_reminder(
     payment_id: str,
     due_at_iso: str | None = None,
     *,
+    consent_confirmed: bool = False,
     tz: str = "Asia/Ho_Chi_Minh",
     title: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Create an idempotent reminder for a PAID order using business_key=paid_reminder:{order_id}:{payment_id}.
 
-    If due_at_iso is missing, returns clarify_required instead of inventing a date (T03).
+    Requires explicit consent and an ETA; if the ETA is missing, returns clarify_required (T03).
     """
+    if not consent_confirmed:
+        return {
+            "status": "consent_required",
+            "missing_fields": ["consent_confirmed"],
+            "clarification_question_vi": "Bạn có đồng ý tạo lịch nhắc cho đơn hàng này không?",
+            "reminder": None,
+            "evidence": [],
+        }
     if not due_at_iso or not str(due_at_iso).strip():
         return {
             "status": "clarify_required",

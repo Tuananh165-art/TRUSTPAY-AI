@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response, status
 from pydantic import BaseModel, Field
@@ -23,7 +21,6 @@ from app.core.errors import ValidationAppError
 from app.core.money import validate_vnd
 from app.storage.base import RepositoryPort, ResourceNotFoundError
 from app.storage.memory_repo import MemoryRepository
-from app.tools import personal_tools
 
 router = APIRouter(prefix="/api/v1", tags=["guardian"])
 
@@ -250,6 +247,8 @@ async def initiate_guardian_checkout(
 ) -> dict[str, Any]:
     guardian = _get_guardian_client(request)
     simulate_timeout = bool(payload.simulate_timeout) if payload is not None else False
+    if simulate_timeout and not isinstance(guardian, MockGuardianClient):
+        raise ValidationAppError("Timeout simulation is available only with the mock Guardian.")
     payment_status = await guardian.initiate_checkout(
         ctx,
         payment_id,
@@ -291,6 +290,8 @@ async def apply_mock_payment_event(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict[str, Any]:
     guardian = _get_guardian_client(request)
+    if not isinstance(guardian, MockGuardianClient):
+        raise ValidationAppError("Mock reconciliation events are available only with the mock Guardian.")
     repo = _get_repo(request)
 
     current = await guardian.get_payment_status(ctx, payment_id)
@@ -310,7 +311,7 @@ async def apply_mock_payment_event(
         reason_code=payload.reason_code,
     )
 
-    # Best-effort sync of canonical order status and idempotent post-PAID reminder (T27)
+    # Best-effort sync of canonical order status; reminder creation requires a separate opt-in.
     if updated.state == "PAID":
         try:
             order = await repo.get_order(ctx.tenant_id, ctx.user_id, updated.order_ref)
@@ -323,21 +324,6 @@ async def apply_mock_payment_event(
                     expected_version=order.version,
                     idempotency_key=f"order-paid:{updated.payment_id}:{event_id}",
                 )
-        except Exception:
-            pass
-        try:
-            tz_name = ctx.timezone or "Asia/Ho_Chi_Minh"
-            due_dt = (
-                datetime.now(ZoneInfo(tz_name)) + timedelta(days=2)
-            ).replace(hour=9, minute=0, second=0, microsecond=0)
-            await personal_tools.create_paid_order_reminder(
-                ctx,
-                repo,
-                order_id=updated.order_ref,
-                payment_id=updated.payment_id,
-                due_at_iso=due_dt.isoformat(),
-                tz=tz_name,
-            )
         except Exception:
             pass
 

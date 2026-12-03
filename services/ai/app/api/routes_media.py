@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -17,6 +17,7 @@ from app.core.money import validate_vnd
 from app.media.ocr import InvoiceOCRService
 from app.media.qr import VietQRParser
 from app.media.stt import VietnameseSTTService
+from app.media.storage import PrivateMediaStorage
 from app.media.validators import (
     cleanup_expired_media,
     compute_media_expires_at,
@@ -57,6 +58,15 @@ def _get_settings_from_request(request: Request) -> Settings:
 def _get_upload_dir(request: Request) -> Path:
     custom = getattr(request.app.state, "media_upload_dir", None)
     return Path(custom) if custom is not None else _DEFAULT_UPLOAD_DIR
+
+
+async def _save_blob(request: Request, ctx: RequestContext, media_id: str, mime: str, data: bytes) -> str:
+    settings = _get_settings_from_request(request)
+    if settings.STORAGE_BACKEND == "postgres":
+        path = f"{ctx.tenant_id}/{ctx.user_id}/{media_id}{_MIME_TO_EXT[mime]}"
+        await PrivateMediaStorage(settings).upload(path, data, mime)
+        return path
+    return _save_sanitized_blob(_get_upload_dir(request), ctx.tenant_id, media_id, mime, data)
 
 
 def _save_sanitized_blob(
@@ -105,6 +115,20 @@ def _serialize_fields(fields: list[ExtractedFieldRecord]) -> list[dict[str, Any]
     return out
 
 
+async def _create_media_asset(request: Request, ctx: RequestContext, asset: MediaAssetRecord,
+                              fields: list[ExtractedFieldRecord]) -> None:
+    try:
+        await _get_repo(request).create_media_asset(
+            ctx.tenant_id, ctx.user_id, asset, extracted_fields=fields,
+        )
+    except Exception:
+        if _get_settings_from_request(request).STORAGE_BACKEND == "postgres":
+            await PrivateMediaStorage(_get_settings_from_request(request)).delete(asset.storage_path)
+        else:
+            _delete_local_blob(_get_upload_dir(request), asset.storage_path)
+        raise
+
+
 @router.post("/media/audio", status_code=status.HTTP_201_CREATED)
 async def upload_audio_media(
     request: Request,
@@ -147,9 +171,9 @@ async def upload_audio_media(
     now = datetime.now(timezone.utc)
     expires_at = compute_media_expires_at(settings.MEDIA_RETENTION_HOURS, now=now)
     media_id = f"med-aud-{uuid.uuid4().hex[:12]}"
-    storage_path = _save_sanitized_blob(
-        _get_upload_dir(request),
-        ctx.tenant_id,
+    storage_path = await _save_blob(
+        request,
+        ctx,
         media_id,
         validated.mime_type,
         validated.cleaned_bytes,
@@ -189,12 +213,7 @@ async def upload_audio_media(
         expires_at=expires_at,
         created_at=now,
     )
-    await repo.create_media_asset(
-        ctx.tenant_id,
-        ctx.user_id,
-        asset,
-        extracted_fields=extracted_records,
-    )
+    await _create_media_asset(request, ctx, asset, extracted_records)
 
     return {
         "media_id": media_id,
@@ -220,6 +239,7 @@ async def upload_image_media(
     request: Request,
     file: UploadFile = File(...),
     parse_qr: Annotated[bool, Form()] = True,
+    qr_only: Annotated[bool, Form()] = False,
     qr_payload_override: Annotated[str | None, Form()] = None,
     expected_amount_vnd: Annotated[str | None, Form()] = None,
     expected_merchant: Annotated[str | None, Form()] = None,
@@ -257,14 +277,31 @@ async def upload_image_media(
     ocr_service: InvoiceOCRService = getattr(
         request.app.state, "ocr_service", None
     ) or InvoiceOCRService(settings)
-    ocr_res = await ocr_service.extract_invoice_async(
-        raw_bytes,
-        mime_type=validated.mime_type,
-        filename=file.filename,
-        text_hint=validated.raw_text_hint,
-        expected_amount_vnd=expected_amt,
-        expected_merchant=expected_merchant,
-    )
+    if qr_only:
+        from app.media.ocr import OCRResult
+
+        ocr_res = OCRResult(
+            engine_mode="unavailable",
+            image_category="general_image",
+            ai_description=None,
+            ai_assessment=None,
+            merchant_name=None,
+            amount_vnd=None,
+            items=[],
+            fields=[],
+            raw_snippet="",
+            mismatch_warnings=[],
+            requires_user_review=True,
+        )
+    else:
+        ocr_res = await ocr_service.extract_invoice_async(
+            raw_bytes,
+            mime_type=validated.mime_type,
+            filename=file.filename,
+            text_hint=validated.raw_text_hint,
+            expected_amount_vnd=expected_amt,
+            expected_merchant=expected_merchant,
+        )
 
     qr_parser: VietQRParser = getattr(
         request.app.state, "qr_parser", None
@@ -284,9 +321,9 @@ async def upload_image_media(
     now = datetime.now(timezone.utc)
     expires_at = compute_media_expires_at(settings.MEDIA_RETENTION_HOURS, now=now)
     media_id = f"med-img-{uuid.uuid4().hex[:12]}"
-    storage_path = _save_sanitized_blob(
-        _get_upload_dir(request),
-        ctx.tenant_id,
+    storage_path = await _save_blob(
+        request,
+        ctx,
         media_id,
         validated.mime_type,
         validated.cleaned_bytes,
@@ -351,12 +388,7 @@ async def upload_image_media(
         expires_at=expires_at,
         created_at=now,
     )
-    await repo.create_media_asset(
-        ctx.tenant_id,
-        ctx.user_id,
-        asset,
-        extracted_fields=extracted_records,
-    )
+    await _create_media_asset(request, ctx, asset, extracted_records)
 
     return {
         "media_id": media_id,
@@ -401,7 +433,19 @@ async def get_media_asset(
         ),
         None,
     )
+    signed_read = {}
+    settings = _get_settings_from_request(request)
+    if settings.STORAGE_BACKEND == "postgres":
+        now = datetime.now(timezone.utc)
+        seconds = min(60, int((asset.expires_at - now).total_seconds()))
+        if seconds < 1:
+            raise ValidationAppError("Media has expired", code="MEDIA_EXPIRED", status_code=410)
+        signed_read = {
+            "signed_read_url": await PrivateMediaStorage(settings).sign(asset.storage_path, seconds),
+            "signed_read_expires_at": (now + timedelta(seconds=seconds)).isoformat(),
+        }
     return {
+        **signed_read,
         "media_id": asset.id,
         "media_type": "audio" if asset.media_type == "audio" else "image",
         "trust_class": "UNTRUSTED_USER_MEDIA",
@@ -431,6 +475,8 @@ async def delete_media_asset(
     except Exception:
         storage_path = None
 
+    if storage_path and _get_settings_from_request(request).STORAGE_BACKEND == "postgres":
+        await PrivateMediaStorage(_get_settings_from_request(request)).delete(storage_path)
     deleted = await repo.delete_media_asset(ctx.tenant_id, ctx.user_id, media_id)
     if storage_path:
         _delete_local_blob(_get_upload_dir(request), storage_path)

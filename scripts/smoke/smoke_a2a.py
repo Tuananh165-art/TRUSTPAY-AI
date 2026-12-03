@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from importlib.metadata import version as package_version
 
 import httpx
 
@@ -39,10 +40,14 @@ def _pick_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-async def _wait_for_healthz(base_url: str, timeout_s: float = 15.0) -> dict[str, Any]:
+async def _wait_for_healthz(
+    base_url: str, proc: subprocess.Popen[str], timeout_s: float = 45.0
+) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_s
     async with httpx.AsyncClient(timeout=2.0) as client:
         while time.monotonic() < deadline:
+            if (exit_code := proc.poll()) is not None:
+                raise RuntimeError(f"Sales A2A subprocess exited before readiness (exit {exit_code})")
             try:
                 resp = await client.get(f"{base_url}/healthz")
                 if resp.status_code == 200:
@@ -86,7 +91,7 @@ async def run_smoke() -> dict[str, Any]:
     )
 
     try:
-        health = await _wait_for_healthz(base_url)
+        health = await _wait_for_healthz(base_url, proc)
 
         client = SalesA2AClient(
             base_url=base_url,
@@ -201,6 +206,7 @@ async def run_smoke() -> dict[str, Any]:
             {
                 "status": "PASS",
                 "two_process_verified": True,
+                "a2a_sdk_version": package_version("a2a-sdk"),
                 "server_pid": proc.pid,
                 "client_pid": os.getpid(),
                 "healthz": health,
@@ -248,7 +254,7 @@ async def run_smoke() -> dict[str, Any]:
 
 def main() -> None:
     report = asyncio.run(run_smoke())
-    print(json.dumps(report, indent=2, ensure_ascii=False))
+    print(json.dumps(report, indent=2, ensure_ascii=True))
 
 
 if __name__ == "__main__":

@@ -1393,6 +1393,7 @@ class HttpGuardianClient:
     """HTTP/A2A adapter client calling M3 AgentPay Guardian (`GUARDIAN_INTERNAL_URL`)."""
 
     guardian_mode = GUARDIAN_MODE_HTTP
+    provider_mode = "sepay_sandbox"
 
     def __init__(
         self,

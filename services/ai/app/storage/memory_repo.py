@@ -20,8 +20,10 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from app.core.money import validate_vnd
+from app.llm.mock_providers import deterministic_hash_embedding
 from app.storage.base import (
     AgentRunRecord,
     AgentStepRecord,
@@ -371,6 +373,27 @@ class MemoryRepository(RepositoryPort):
             "per_tx_cap_vnd": 2_000_000,
             "data_timestamp": now,
         }
+        current_month = now.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%Y-%m")
+        if current_month != default_month:
+            # Keep seeded demo balances available for the current month; preserve November worked-example data.
+            for tenant_id, user_id in (
+                ("tenant-a", "user-a-personal"),
+                ("tenant-b", "user-b-personal"),
+            ):
+                self._budgets[(tenant_id, user_id, current_month)] = {
+                    **self._budgets[(tenant_id, user_id, default_month)],
+                    "data_timestamp": now,
+                }
+            for entry in tuple(self._ledger_entries.values()):
+                if entry.user_id == "user-a-personal" and entry.month_key == default_month:
+                    current_entry = entry.model_copy(
+                        update={
+                            "id": f"{entry.id}-{current_month}",
+                            "month_key": current_month,
+                            "occurred_at": now,
+                        }
+                    )
+                    self._ledger_entries[current_entry.id] = current_entry
 
         # Seeded Knowledge Documents + Chunks
         seeded_docs_and_text = [
@@ -455,7 +478,8 @@ class MemoryRepository(RepositoryPort):
                 content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 version=doc.version,
                 is_latest=True,
-                embedding=deterministic_embedding(text),
+                embedding=deterministic_hash_embedding(text),
+                embedding_model="mock:mock-hash-embed-v1",
             )
             self._chunks[chunk.id] = chunk
 
@@ -672,18 +696,30 @@ class MemoryRepository(RepositoryPort):
             fee_vnd = 0
             quote_version = 1
             quote_snapshot: dict[str, Any] = {}
+            quote: QuoteRecord | None = None
 
             if quote_id is not None:
-                q = await self.get_quote(tenant_id, quote_id)
-                if q.expires_at <= utc_now():
+                quote = await self.get_quote(tenant_id, quote_id)
+                if quote.expires_at <= utc_now():
                     raise VersionConflictError("Quote has expired", details={"quote_id": quote_id})
-                quote_version = q.quote_version
-                quote_snapshot = q.model_dump(mode="json")
+                quote_version = quote.quote_version
+                quote_snapshot = quote.model_dump(mode="json")
 
             for idx, item_in in enumerate(items):
                 prod = await self.get_product(tenant_id, item_in.product_id_or_sku)
                 if prod.merchant_id != merchant.id:
                     raise ForbiddenTenantError("Product does not belong to target merchant")
+                if idx == 0 and quote is not None and (
+                    quote.product_id != prod.id
+                    or quote.quantity != item_in.quantity
+                    or quote.quote_version != prod.version
+                    or quote.unit_price_vnd != prod.unit_price_vnd
+                    or quote.fee_vnd != prod.fee_vnd
+                ):
+                    raise VersionConflictError(
+                        "Quote does not match the current catalog; request a new quote",
+                        details={"quote_id": quote.id},
+                    )
                 if prod.stock_qty < item_in.quantity:
                     raise VersionConflictError(
                         f"Insufficient stock for {prod.sku}",
@@ -811,6 +847,20 @@ class MemoryRepository(RepositoryPort):
                     f"Order cannot be confirmed from status {order.status}",
                     details={"status": order.status},
                 )
+            if order.quote_id is not None:
+                quote = await self.get_quote(tenant_id, order.quote_id)
+                product = await self.get_product(tenant_id, quote.product_id)
+                if (
+                    quote.expires_at <= utc_now()
+                    or quote.quote_version != product.version
+                    or order.quote_version != quote.quote_version
+                    or quote.unit_price_vnd != product.unit_price_vnd
+                    or quote.fee_vnd != product.fee_vnd
+                ):
+                    raise VersionConflictError(
+                        "Quote is stale; request a new quote",
+                        details={"quote_id": quote.id},
+                    )
 
             updated = order.model_copy(
                 update={
@@ -1201,6 +1251,42 @@ class MemoryRepository(RepositoryPort):
             self._docs[stored.id] = stored
             return stored.model_copy(deep=True)
 
+    async def publish_knowledge_version(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        superseded_doc_ids: list[str],
+        doc: KnowledgeDocumentRecord,
+        chunks: list[KnowledgeChunkRecord],
+    ) -> int:
+        async with self._lock:
+            self._assert_membership(tenant_id, owner_id)
+            if doc.tenant_id != tenant_id or doc.owner_id != owner_id:
+                raise ForbiddenTenantError("Document tenant/owner mismatch")
+            superseded = [self._docs.get(doc_id) for doc_id in superseded_doc_ids]
+            if any(
+                item is None or item.tenant_id != tenant_id or item.owner_id != owner_id
+                for item in superseded
+            ):
+                raise ForbiddenTenantError("Superseded document tenant/owner mismatch")
+            if any(
+                chunk.document_id != doc.id
+                or chunk.tenant_id != tenant_id
+                or chunk.owner_id != owner_id
+                for chunk in chunks
+            ):
+                raise ForbiddenTenantError("Chunk document/tenant/owner mismatch")
+
+            for item in superseded:
+                assert item is not None
+                self._docs[item.id] = item.model_copy(
+                    update={"is_latest": False, "updated_at": utc_now()}
+                )
+            self._docs[doc.id] = doc.model_copy(update={"updated_at": utc_now()})
+            for chunk in chunks:
+                self._chunks[chunk.id] = chunk.model_copy(deep=True)
+            return len(chunks)
+
     async def get_knowledge_document(
         self, tenant_id: str, user_id: str, doc_id: str
     ) -> KnowledgeDocumentRecord:
@@ -1277,6 +1363,8 @@ class MemoryRepository(RepositoryPort):
         *,
         query_text: str,
         query_embedding: list[float] | None = None,
+        embedding_revision: str | None = None,
+        sparse_only: bool = False,
         namespaces: list[str] | None = None,
         include_public: bool = True,
         dense_top_k: int = 20,
@@ -1284,7 +1372,11 @@ class MemoryRepository(RepositoryPort):
         limit: int = 20,
     ) -> list[KnowledgeSearchHit]:
         self._assert_membership(tenant_id, user_id)
-        q_emb = query_embedding if query_embedding is not None else deterministic_embedding(query_text)
+        q_emb = (
+            None
+            if sparse_only
+            else query_embedding if query_embedding is not None else deterministic_embedding(query_text)
+        )
         q_exact = _tokenize(query_text, unaccented=False)
         q_unaccent = _tokenize(query_text, unaccented=True)
 
@@ -1292,6 +1384,8 @@ class MemoryRepository(RepositoryPort):
         eligible: list[tuple[KnowledgeChunkRecord, KnowledgeDocumentRecord]] = []
         for chunk in self._chunks.values():
             if not chunk.is_latest:
+                continue
+            if embedding_revision is not None and chunk.embedding_model != embedding_revision:
                 continue
             doc = self._docs.get(chunk.document_id)
             if (
@@ -1318,9 +1412,11 @@ class MemoryRepository(RepositoryPort):
             return []
 
         # Step 2: Dense ranking
-        dense_scored = [
-            (c.id, _cosine_similarity(c.embedding, q_emb)) for c, _ in eligible
-        ]
+        dense_scored = (
+            [(c.id, _cosine_similarity(c.embedding, q_emb)) for c, _ in eligible]
+            if q_emb is not None
+            else []
+        )
         dense_scored.sort(key=lambda item: item[1], reverse=True)
         dense_rank_map: dict[str, tuple[int, float]] = {
             cid: (idx + 1, score)

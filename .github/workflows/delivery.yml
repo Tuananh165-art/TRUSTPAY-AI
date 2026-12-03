@@ -1,0 +1,75 @@
+name: Container delivery
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified images to GitHub Container Registry
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-delivery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build release images
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build Web and shared AI/Sales images
+        env:
+          IMAGE_REPOSITORY: ${{ github.repository }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          namespace="ghcr.io/${IMAGE_REPOSITORY,,}"
+          tag="sha-${GITHUB_SHA}"
+          web_image="${namespace}-web:${tag}"
+          ai_image="${namespace}-ai:${tag}"
+
+          docker build --file apps/web/Dockerfile --target release \
+            --label "org.opencontainers.image.source=${SOURCE_URL}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$web_image" .
+          docker build --file services/ai/Dockerfile \
+            --label "org.opencontainers.image.source=${SOURCE_URL}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$ai_image" .
+          {
+            printf 'WEB_IMAGE=%s\n' "$web_image"
+            printf 'AI_IMAGE=%s\n' "$ai_image"
+          } >> "$GITHUB_ENV"
+      - name: Publish to GHCR
+        if: inputs.publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$WEB_IMAGE"
+          docker push "$AI_IMAGE"
+      - name: Record image identifiers
+        env:
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: |
+          {
+            printf '### TrustPay container images\n\n'
+            printf -- '- Web: %s\n' "$WEB_IMAGE"
+            printf -- '- AI and Sales A2A: %s\n' "$AI_IMAGE"
+            printf -- '- Publish requested: %s\n' "$PUBLISH_REQUESTED"
+          } >> "$GITHUB_STEP_SUMMARY"

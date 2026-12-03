@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import json
+import importlib.util
+from pathlib import Path
+
 import pytest
+import httpx
 from pydantic import BaseModel
 
 from app.clients.guardian_client import MockGuardianClient
@@ -14,6 +20,49 @@ from app.rag.pipeline import AgenticRAGPipeline
 from app.rag.retrieval import HybridRetriever
 from app.storage.base import CachePolicyError
 from app.storage.cache import VersionedCache
+
+
+@pytest.mark.asyncio
+async def test_upstash_rest_cache_ttl_scope_and_outage() -> None:
+    from app.storage.upstash import UpstashRestClient
+
+    data: dict[str, str] = {}
+    calls: list[list] = []
+    def handler(request: httpx.Request) -> httpx.Response:
+        command = json.loads(request.content)
+        calls.append(command)
+        assert request.headers["authorization"] == "Bearer synthetic-token"
+        if command[0] == "PING": return httpx.Response(200, json={"result": "PONG"})
+        if command[0] == "SET":
+            data[command[1]] = command[2]
+            return httpx.Response(200, json={"result": "OK"})
+        if command[0] == "GET": return httpx.Response(200, json={"result": data.get(command[1])})
+        if command[0] == "SCAN": return httpx.Response(200, json={"result": ["0", list(data)]})
+        if command[0] == "DEL":
+            count = sum(data.pop(key, None) is not None for key in command[1:])
+            return httpx.Response(200, json={"result": count})
+        return httpx.Response(400)
+
+    client = UpstashRestClient("https://cache.example", "synthetic-token", transport=httpx.MockTransport(handler))
+    cache = VersionedCache("upstash-rest", redis_client=client)
+    assert await cache.health_check()
+    args = dict(ns="retrieval", tenant_id="tenant-a", scope="user-a", locale="vi", payload_or_hash="query")
+    await cache.set(**args, value={"answer": "synthetic"}, ttl_seconds=31)
+    assert ["EX", 31] == calls[-1][-2:]
+    assert await cache.get(**args) == {"answer": "synthetic"}
+    other = {**args, "tenant_id": "tenant-b"}
+    await cache.set(**other, value={"other": True})
+    assert await cache.invalidate_scope("tenant-a", scope="user-a") == 2
+    assert await cache.get(**args) is None
+    assert await cache.get(**other) == {"other": True}
+    await cache.close()
+
+    broken = UpstashRestClient("https://cache.example", "synthetic-token", transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+    fallback = VersionedCache("upstash-rest", redis_client=broken)
+    await fallback.set(**args, value={"fallback": True})
+    assert await fallback.get(**args) == {"fallback": True}
+    assert fallback.metrics["redis_fallbacks"] >= 2
+    await fallback.close()
 from app.storage.memory_repo import MemoryRepository
 from app.tools.registry import ToolBudgetExceededError, ToolPermissionError, ToolRegistry
 
@@ -213,3 +262,206 @@ async def test_cache_forbids_financial_namespaces_and_falls_back_on_redis_outage
     )
     assert got == {"hits": ["ok"]}
     assert cache.metrics["redis_fallbacks"] >= 2
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_redis_hit_delete_outage_keeps_authority(
+    tenant_a_ctx: RequestContext,
+    tenant_b_ctx: RequestContext,
+) -> None:
+    redis_url = os.getenv("TRUSTPAY_TEST_REDIS_URL")
+    if not redis_url:
+        pytest.skip("TRUSTPAY_TEST_REDIS_URL is not configured")
+
+    repo = MemoryRepository(seed=True)
+    cache = VersionedCache(redis_url)
+    independent_cache = VersionedCache(redis_url)
+    memory = MemoryService(repo, cache)
+    try:
+        assert await cache.health_check() is True
+        await cache.set(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="redis-hit-delete-outage",
+            value={"tenant": "A"},
+        )
+        assert await independent_cache.get(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="redis-hit-delete-outage",
+        ) == {"tenant": "A"}
+        assert independent_cache.metrics["hits"] == 1
+        assert await independent_cache.get(
+            ns="retrieval",
+            tenant_id=tenant_b_ctx.tenant_id,
+            scope=f"user:{tenant_b_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="redis-hit-delete-outage",
+        ) is None
+
+        saved = await memory.save_memory(
+            tenant_a_ctx,
+            scope="preference",
+            memory_key="redis-delete-check",
+            memory_value={"label": "synthetic"},
+            consent_confirmed=True,
+        )
+        await cache.set(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="memory-delete-check",
+            value={"stale": True},
+        )
+        assert await independent_cache.get(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="memory-delete-check",
+        ) == {"stale": True}
+        assert await memory.delete_memory(tenant_a_ctx, memory_id=saved.id) == 1
+        assert await independent_cache.get(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="memory-delete-check",
+        ) is None
+
+        await cache.set(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="outage-fallback",
+            value={"tenant": "A"},
+        )
+        redis = await cache._get_redis()
+        assert redis is not None
+        await redis.aclose()
+        assert await cache.get(
+            ns="retrieval",
+            tenant_id=tenant_a_ctx.tenant_id,
+            scope=f"user:{tenant_a_ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="outage-fallback",
+        ) == {"tenant": "A"}
+        for namespace in ("budget", "payment", "auth"):
+            with pytest.raises(CachePolicyError):
+                await cache.set(
+                    ns=namespace,
+                    tenant_id=tenant_a_ctx.tenant_id,
+                    scope=f"user:{tenant_a_ctx.user_id}",
+                    locale="vi-VN",
+                    payload_or_hash="must-not-cache",
+                    value={"state": "synthetic"},
+                )
+    finally:
+        await cache.close()
+        await independent_cache.close()
+
+
+@pytest.mark.asyncio
+async def test_redis_seed_redacts_connection_and_skips_authoritative_state(
+    monkeypatch, capsys
+) -> None:
+    script_path = Path(__file__).resolve().parents[3] / "scripts" / "seed_redis.py"
+    spec = importlib.util.spec_from_file_location("trustpay_seed_redis", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    calls = []
+
+    class FakeCache:
+        metrics = {"sets": 0}
+
+        def __init__(self, redis_url):
+            assert "synthetic-secret" in redis_url
+
+        async def set(self, **kwargs):
+            calls.append(kwargs)
+            self.metrics["sets"] += 1
+
+    monkeypatch.setenv(
+        "REDIS_URL", "redis://synthetic-user:synthetic-secret@127.0.0.1:6379/15"
+    )
+    monkeypatch.setattr(module, "VersionedCache", FakeCache)
+    await module.seed_redis()
+
+    output = capsys.readouterr().out
+    assert "synthetic-secret" not in output
+    assert all(call["ns"] in {"faq", "retrieval"} for call in calls)
+    assert not any(
+        "finance" in str(call["value"]).lower()
+        or "status" in call["value"]
+        or "budget" in call["value"]
+        for call in calls
+    )
+
+
+@pytest.mark.asyncio
+async def test_consent_scope_and_logout_invalidation_both_tenants(
+    tenant_a_ctx: RequestContext,
+    tenant_b_ctx: RequestContext,
+) -> None:
+    repo = MemoryRepository(seed=True)
+    cache = VersionedCache()
+    memories = MemoryService(repo, cache)
+    with pytest.raises(ConsentRequiredError):
+        await memories.save_memory(
+            tenant_a_ctx,
+            scope="preference",
+            memory_key="consent-scope",
+            memory_value={"value": "A"},
+        )
+
+    saved_a = await memories.save_memory(
+        tenant_a_ctx,
+        scope="preference",
+        memory_key="consent-scope",
+        memory_value={"value": "A"},
+        consent_confirmed=True,
+    )
+    saved_b = await memories.save_memory(
+        tenant_b_ctx,
+        scope="preference",
+        memory_key="consent-scope",
+        memory_value={"value": "B"},
+        consent_confirmed=True,
+    )
+    for ctx, value in ((tenant_a_ctx, "A"), (tenant_b_ctx, "B")):
+        await cache.set(
+            ns="retrieval",
+            tenant_id=ctx.tenant_id,
+            scope=f"user:{ctx.user_id}",
+            locale="vi-VN",
+            payload_or_hash="consent-scope",
+            value={"value": value},
+        )
+
+    assert [row.id for row in await memories.list_memories(tenant_a_ctx)] == [saved_a.id]
+    assert [row.id for row in await memories.list_memories(tenant_b_ctx)] == [saved_b.id]
+    assert await memories.delete_memory(tenant_a_ctx, saved_a.id) == 1
+    assert await memories.list_memories(tenant_a_ctx) == []
+    assert [row.id for row in await memories.list_memories(tenant_b_ctx)] == [saved_b.id]
+    assert await cache.get(
+        ns="retrieval",
+        tenant_id=tenant_a_ctx.tenant_id,
+        scope=f"user:{tenant_a_ctx.user_id}",
+        locale="vi-VN",
+        payload_or_hash="consent-scope",
+    ) is None
+    assert await cache.get(
+        ns="retrieval",
+        tenant_id=tenant_b_ctx.tenant_id,
+        scope=f"user:{tenant_b_ctx.user_id}",
+        locale="vi-VN",
+        payload_or_hash="consent-scope",
+    ) == {"value": "B"}

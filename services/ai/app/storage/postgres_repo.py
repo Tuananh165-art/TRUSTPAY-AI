@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from app.core.money import validate_vnd
+from app.media.storage import PrivateMediaStorage
 from app.storage.base import (
     AgentRunRecord,
     AgentStepRecord,
@@ -66,6 +67,7 @@ class PostgresRepository(RepositoryPort):
         *,
         min_size: int = 1,
         max_size: int = 10,
+        media_storage: PrivateMediaStorage | None = None,
     ) -> None:
         if not database_url.strip():
             raise ValueError("database_url must be non-empty for PostgresRepository")
@@ -73,6 +75,7 @@ class PostgresRepository(RepositoryPort):
         self._pool: AsyncConnectionPool | None = None
         self._min_size = min_size
         self._max_size = max_size
+        self.media_storage = media_storage
 
     async def open(self) -> None:
         if self._pool is None:
@@ -442,18 +445,22 @@ class PostgresRepository(RepositoryPort):
 
             quote_version = 1
             quote_snapshot: dict[str, Any] = {}
+            quote_row: dict[str, Any] | None = None
             if quote_id is not None:
                 await cur.execute(
                     "SELECT * FROM public.quotes WHERE id = %s AND tenant_id = %s",
                     (quote_id, tenant_id),
                 )
-                q = await cur.fetchone()
-                if q is None:
+                quote_row = await cur.fetchone()
+                if quote_row is None:
                     raise ResourceNotFoundError(f"Quote not found: {quote_id}")
-                if q["expires_at"] <= utc_now():
+                if quote_row["expires_at"] <= utc_now():
                     raise VersionConflictError("Quote has expired", details={"quote_id": quote_id})
-                quote_version = q["quote_version"]
-                quote_snapshot = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in q.items()}
+                quote_version = quote_row["quote_version"]
+                quote_snapshot = {
+                    k: (v.isoformat() if isinstance(v, datetime) else v)
+                    for k, v in quote_row.items()
+                }
 
             order_items: list[OrderItemRecord] = []
             subtotal = 0
@@ -461,7 +468,7 @@ class PostgresRepository(RepositoryPort):
             for idx, item_in in enumerate(items):
                 await cur.execute(
                     """
-                    SELECT id, merchant_id, sku, name, unit_price_vnd, fee_vnd, stock_qty
+                    SELECT id, merchant_id, sku, name, unit_price_vnd, fee_vnd, stock_qty, version
                     FROM public.products
                     WHERE tenant_id = %s AND (id = %s OR sku = %s) AND is_active = TRUE
                     LIMIT 1
@@ -473,6 +480,17 @@ class PostgresRepository(RepositoryPort):
                     raise ResourceNotFoundError(f"Product not found: {item_in.product_id_or_sku}")
                 if prod["merchant_id"] != merchant_id:
                     raise ForbiddenTenantError("Product does not belong to target merchant")
+                if idx == 0 and quote_row is not None and (
+                    quote_row["product_id"] != prod["id"]
+                    or quote_row["quantity"] != item_in.quantity
+                    or quote_row["quote_version"] != prod["version"]
+                    or quote_row["unit_price_vnd"] != prod["unit_price_vnd"]
+                    or quote_row["fee_vnd"] != prod["fee_vnd"]
+                ):
+                    raise VersionConflictError(
+                        "Quote does not match the current catalog; request a new quote",
+                        details={"quote_id": quote_id},
+                    )
                 if prod["stock_qty"] < item_in.quantity:
                     raise VersionConflictError(f"Insufficient stock for {prod['sku']}")
                 line_total = validate_vnd(
@@ -619,7 +637,7 @@ class PostgresRepository(RepositoryPort):
 
             await cur.execute(
                 """
-                SELECT o.id, o.status, o.version, m.owner_user_id
+                SELECT o.id, o.status, o.version, o.quote_id, o.quote_version, m.owner_user_id
                 FROM public.orders o
                 INNER JOIN public.merchants m ON m.id = o.merchant_id
                 WHERE o.id = %s AND o.tenant_id = %s
@@ -635,6 +653,36 @@ class PostgresRepository(RepositoryPort):
                 raise VersionConflictError("Order version mismatch")
             if meta["status"] != "DRAFT":
                 raise VersionConflictError(f"Order cannot be confirmed from status {meta['status']}")
+            if meta["quote_id"] is not None:
+                await cur.execute(
+                    """
+                    SELECT q.expires_at, q.quote_version,
+                           q.unit_price_vnd AS quote_unit_price_vnd,
+                           q.fee_vnd AS quote_fee_vnd,
+                           p.version AS product_version,
+                           p.unit_price_vnd AS product_unit_price_vnd,
+                           p.fee_vnd AS product_fee_vnd
+                    FROM public.quotes q
+                    INNER JOIN public.products p
+                      ON p.id = q.product_id AND p.tenant_id = q.tenant_id
+                    WHERE q.id = %s AND q.tenant_id = %s
+                    FOR UPDATE OF q, p
+                    """,
+                    (meta["quote_id"], tenant_id),
+                )
+                quote = await cur.fetchone()
+                if (
+                    quote is None
+                    or quote["expires_at"] <= utc_now()
+                    or quote["quote_version"] != quote["product_version"]
+                    or meta["quote_version"] != quote["quote_version"]
+                    or quote["quote_unit_price_vnd"] != quote["product_unit_price_vnd"]
+                    or quote["quote_fee_vnd"] != quote["product_fee_vnd"]
+                ):
+                    raise VersionConflictError(
+                        "Quote is stale; request a new quote",
+                        details={"quote_id": meta["quote_id"]},
+                    )
 
             await cur.execute(
                 """
@@ -1067,6 +1115,131 @@ class PostgresRepository(RepositoryPort):
     # ------------------------------------------------------------------
     # Knowledge Documents & Hybrid Search (SECURITY INVOKER SQL RPC)
     # ------------------------------------------------------------------
+    async def _upsert_knowledge_document(
+        self,
+        cur: psycopg.AsyncCursor[dict[str, Any]],
+        doc: KnowledgeDocumentRecord,
+    ) -> KnowledgeDocumentRecord:
+        await cur.execute(
+            """
+            INSERT INTO public.knowledge_documents (
+                id, tenant_id, owner_id, namespace, visibility, source_uri,
+                source_type, trust_class, title, locale, content_hash,
+                version, is_latest, status, corpus_source, metadata
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                title = EXCLUDED.title,
+                content_hash = EXCLUDED.content_hash,
+                version = EXCLUDED.version,
+                is_latest = EXCLUDED.is_latest,
+                status = EXCLUDED.status,
+                metadata = EXCLUDED.metadata
+            RETURNING id, tenant_id, owner_id, namespace, visibility, source_uri,
+                      source_type, trust_class, title, locale, content_hash,
+                      version, is_latest, status, corpus_source, metadata,
+                      created_at, updated_at, deleted_at
+            """,
+            (
+                doc.id,
+                doc.tenant_id,
+                doc.owner_id,
+                doc.namespace,
+                doc.visibility,
+                doc.source_uri,
+                doc.source_type,
+                doc.trust_class,
+                doc.title,
+                doc.locale,
+                doc.content_hash,
+                doc.version,
+                doc.is_latest,
+                doc.status,
+                doc.corpus_source,
+                Jsonb(doc.metadata),
+            ),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return KnowledgeDocumentRecord(**row)
+
+    async def _upsert_knowledge_chunks(
+        self,
+        cur: psycopg.AsyncCursor[dict[str, Any]],
+        tenant_id: str,
+        owner_id: str,
+        doc_id: str,
+        chunks: list[KnowledgeChunkRecord],
+    ) -> int:
+        count = 0
+        for c in chunks:
+            if c.document_id != doc_id or c.tenant_id != tenant_id or c.owner_id != owner_id:
+                raise ForbiddenTenantError("Chunk document/tenant/owner mismatch")
+            await cur.execute(
+                """
+                INSERT INTO public.knowledge_chunks (
+                    id, document_id, tenant_id, owner_id, visibility, chunk_index,
+                    section, page, char_start, char_end, content, content_hash,
+                    version, is_latest, embedding, embedding_model, embedding_dim, metadata
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s)
+                ON CONFLICT (document_id, chunk_index, version) DO UPDATE SET
+                    content = EXCLUDED.content,
+                    content_hash = EXCLUDED.content_hash,
+                    is_latest = EXCLUDED.is_latest,
+                    embedding = EXCLUDED.embedding,
+                    metadata = EXCLUDED.metadata
+                """,
+                (
+                    c.id,
+                    c.document_id,
+                    c.tenant_id,
+                    c.owner_id,
+                    c.visibility,
+                    c.chunk_index,
+                    c.section,
+                    c.page,
+                    c.char_start,
+                    c.char_end,
+                    c.content,
+                    c.content_hash,
+                    c.version,
+                    c.is_latest,
+                    _format_pgvector(c.embedding),
+                    c.embedding_model,
+                    c.embedding_dim,
+                    Jsonb(c.metadata),
+                ),
+            )
+            count += 1
+        return count
+
+    async def publish_knowledge_version(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        superseded_doc_ids: list[str],
+        doc: KnowledgeDocumentRecord,
+        chunks: list[KnowledgeChunkRecord],
+    ) -> int:
+        if doc.tenant_id != tenant_id or doc.owner_id != owner_id:
+            raise ForbiddenTenantError("Document tenant/owner mismatch")
+        async with self._scoped_cursor(tenant_id, owner_id) as cur:
+            await self._assert_membership(cur, tenant_id, owner_id)
+            if superseded_doc_ids:
+                await cur.execute(
+                    """
+                    UPDATE public.knowledge_documents
+                    SET is_latest = FALSE
+                    WHERE id = ANY(%s) AND tenant_id = %s AND owner_id = %s AND is_latest
+                    """,
+                    (superseded_doc_ids, tenant_id, owner_id),
+                )
+            await self._upsert_knowledge_document(cur, doc)
+            return await self._upsert_knowledge_chunks(
+                cur, tenant_id, owner_id, doc.id, chunks
+            )
+
     async def upsert_knowledge_document(
         self, tenant_id: str, owner_id: str, doc: KnowledgeDocumentRecord
     ) -> KnowledgeDocumentRecord:
@@ -1074,48 +1247,7 @@ class PostgresRepository(RepositoryPort):
             raise ForbiddenTenantError("Document tenant/owner mismatch")
         async with self._scoped_cursor(tenant_id, owner_id) as cur:
             await self._assert_membership(cur, tenant_id, owner_id)
-            await cur.execute(
-                """
-                INSERT INTO public.knowledge_documents (
-                    id, tenant_id, owner_id, namespace, visibility, source_uri,
-                    source_type, trust_class, title, locale, content_hash,
-                    version, is_latest, status, corpus_source, metadata
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (id) DO UPDATE SET
-                    title = EXCLUDED.title,
-                    content_hash = EXCLUDED.content_hash,
-                    version = EXCLUDED.version,
-                    is_latest = EXCLUDED.is_latest,
-                    status = EXCLUDED.status,
-                    metadata = EXCLUDED.metadata
-                RETURNING id, tenant_id, owner_id, namespace, visibility, source_uri,
-                          source_type, trust_class, title, locale, content_hash,
-                          version, is_latest, status, corpus_source, metadata,
-                          created_at, updated_at, deleted_at
-                """,
-                (
-                    doc.id,
-                    doc.tenant_id,
-                    doc.owner_id,
-                    doc.namespace,
-                    doc.visibility,
-                    doc.source_uri,
-                    doc.source_type,
-                    doc.trust_class,
-                    doc.title,
-                    doc.locale,
-                    doc.content_hash,
-                    doc.version,
-                    doc.is_latest,
-                    doc.status,
-                    doc.corpus_source,
-                    Jsonb(doc.metadata),
-                ),
-            )
-            row = await cur.fetchone()
-            assert row is not None
-            return KnowledgeDocumentRecord(**row)
+            return await self._upsert_knowledge_document(cur, doc)
 
     async def get_knowledge_document(
         self, tenant_id: str, user_id: str, doc_id: str
@@ -1208,48 +1340,9 @@ class PostgresRepository(RepositoryPort):
     ) -> int:
         async with self._scoped_cursor(tenant_id, owner_id) as cur:
             await self._assert_membership(cur, tenant_id, owner_id)
-            count = 0
-            for c in chunks:
-                if c.document_id != doc_id or c.tenant_id != tenant_id or c.owner_id != owner_id:
-                    raise ForbiddenTenantError("Chunk document/tenant/owner mismatch")
-                await cur.execute(
-                    """
-                    INSERT INTO public.knowledge_chunks (
-                        id, document_id, tenant_id, owner_id, visibility, chunk_index,
-                        section, page, char_start, char_end, content, content_hash,
-                        version, is_latest, embedding, embedding_model, embedding_dim, metadata
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s)
-                    ON CONFLICT (document_id, chunk_index, version) DO UPDATE SET
-                        content = EXCLUDED.content,
-                        content_hash = EXCLUDED.content_hash,
-                        is_latest = EXCLUDED.is_latest,
-                        embedding = EXCLUDED.embedding,
-                        metadata = EXCLUDED.metadata
-                    """,
-                    (
-                        c.id,
-                        c.document_id,
-                        c.tenant_id,
-                        c.owner_id,
-                        c.visibility,
-                        c.chunk_index,
-                        c.section,
-                        c.page,
-                        c.char_start,
-                        c.char_end,
-                        c.content,
-                        c.content_hash,
-                        c.version,
-                        c.is_latest,
-                        _format_pgvector(c.embedding),
-                        c.embedding_model,
-                        c.embedding_dim,
-                        Jsonb(c.metadata),
-                    ),
-                )
-                count += 1
-            return count
+            return await self._upsert_knowledge_chunks(
+                cur, tenant_id, owner_id, doc_id, chunks
+            )
 
     async def search_knowledge_hybrid(
         self,
@@ -1258,6 +1351,8 @@ class PostgresRepository(RepositoryPort):
         *,
         query_text: str,
         query_embedding: list[float] | None = None,
+        embedding_revision: str | None = None,
+        sparse_only: bool = False,
         namespaces: list[str] | None = None,
         include_public: bool = True,
         dense_top_k: int = 20,
@@ -1266,15 +1361,19 @@ class PostgresRepository(RepositoryPort):
     ) -> list[KnowledgeSearchHit]:
         async with self._scoped_cursor(tenant_id, user_id) as cur:
             await self._assert_membership(cur, tenant_id, user_id)
-            emb_param = _format_pgvector(query_embedding) if query_embedding is not None else None
+            emb_param = (
+                None
+                if sparse_only
+                else _format_pgvector(query_embedding) if query_embedding is not None else None
+            )
             await cur.execute(
                 """
                 SELECT chunk_id, document_id, tenant_id, owner_id, namespace, visibility,
                        title, source_uri, source_type, trust_class, section, page,
                        char_start, char_end, version, content, updated_at,
                        dense_score, sparse_score, rrf_score
-                FROM public.match_knowledge_chunks_hybrid(
-                    %s, %s::vector, %s, %s, %s::text[], %s, %s, %s, 60, %s
+                FROM public.match_knowledge_chunks_hybrid_revision(
+                    %s, %s::vector, %s, %s, %s::text[], %s, %s, %s, 60, %s, %s
                 )
                 """,
                 (
@@ -1287,6 +1386,7 @@ class PostgresRepository(RepositoryPort):
                     dense_top_k,
                     sparse_top_k,
                     limit,
+                    embedding_revision,
                 ),
             )
             return [KnowledgeSearchHit(**r) for r in await cur.fetchall()]
@@ -1480,19 +1580,27 @@ class PostgresRepository(RepositoryPort):
         async with self._scoped_cursor(tenant_id, user_id) as cur:
             await self._assert_membership(cur, tenant_id, user_id)
             await cur.execute(
-                """
-                UPDATE public.media_assets
-                SET deleted_at = NOW()
-                WHERE id = %s AND tenant_id = %s AND user_id = %s
-                RETURNING id
-                """,
-                (media_id, tenant_id, user_id),
+                "SELECT public.tp_delete_owned_media(%s) AS deleted",
+                (media_id,),
             )
-            if await cur.fetchone() is None:
+            row = await cur.fetchone()
+            if row is None or not row["deleted"]:
                 raise ResourceNotFoundError(f"Media asset not found: {media_id}")
             return True
 
     async def purge_expired_media(self, *, now: datetime | None = None) -> int:
+        if self.media_storage is not None:
+            async with self._scoped_cursor() as cur:
+                count = 0
+                while True:
+                    await cur.execute("SELECT id, storage_path FROM public.tp_expired_media_blobs()")
+                    rows = await cur.fetchall()
+                    for row in rows:
+                        await self.media_storage.delete(row["storage_path"])
+                        await cur.execute("SELECT public.tp_ack_media_blob_deleted(%s)", (row["id"],))
+                    count += len(rows)
+                    if len(rows) < 100:
+                        return count
         ref = now or utc_now()
         async with self._scoped_cursor() as cur:
             await cur.execute(

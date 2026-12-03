@@ -191,11 +191,13 @@ def langsmith_trace_context(
         return
 
     try:
+        from langsmith import Client  # type: ignore
         from langsmith.run_helpers import trace as ls_trace  # type: ignore
     except Exception:
         yield trace_bag
         return
 
+    client = Client(api_key=cfg.LANGSMITH_API_KEY)
     trace_bag["enabled"] = True
     with ls_trace(
         name=run_name,
@@ -203,6 +205,7 @@ def langsmith_trace_context(
         inputs=safe_inputs,
         metadata=safe_meta,
         project_name=cfg.LANGSMITH_PROJECT,
+        client=client,
     ) as run_tree:
         try:
             yield trace_bag

@@ -294,6 +294,12 @@ paths:
                 parse_qr:
                   type: boolean
                   default: true
+                qr_only:
+                  type: boolean
+                  default: false
+                  description: Skip OCR for a QR payload entered or detected separately.
+                qr_payload_override:
+                  type: string
       responses:
         "201":
           description: Image OCR/QR parsed with field confidence and mismatch flags
@@ -1178,6 +1184,16 @@ components:
           type: string
           enum: [running, waiting_clarification, completed, failed]
         final_answer_vi: { type: [string, "null"] }
+        evaluation:
+          type: [object, "null"]
+          properties:
+            verdict: { enum: [pass, repair, abstain, review] }
+            deterministic_passed: { type: boolean }
+            reason_codes:
+              type: array
+              items: { type: string }
+            repair_attempts_used: { type: integer, minimum: 0 }
+            provider_mode: { type: string }
         degraded: { type: boolean, default: false }
         clarification_prompt: { type: [string, "null"] }
         agent_results:

@@ -76,7 +76,7 @@ INSERT INTO public.products (
 VALUES
     (
         'prod-kb-mech-01', 'tenant-a', 'merchant-a-techshop', 'KB-MECH-01',
-        'Bàn phím cơ Keychron K2 Demo', 'keyboard',
+        'Bàn phím cơ Keychron K2 Pro (Brown Switch)', 'keyboard',
         'Bàn phím cơ không dây 75%, switch nâu gõ êm, hỗ trợ macOS/Windows, bảo hành 12 tháng.',
         1200000, 30000, 12, 'VND',
         'catalog://tenant-a/merchant-a-techshop/KB-MECH-01', 1, TRUE,
@@ -84,7 +84,7 @@ VALUES
     ),
     (
         'prod-kb-pro-02', 'tenant-a', 'merchant-a-techshop', 'KB-PRO-02',
-        'Bàn phím cơ Pro Aluminum Demo', 'keyboard',
+        'Bàn phím cơ Custom Aluminium 75%', 'keyboard',
         'Bàn phím cơ khung nhôm CNC gasket-mount, hot-swap, có màn hình OLED.',
         1450000, 60000, 5, 'VND',
         'catalog://tenant-a/merchant-a-techshop/KB-PRO-02', 1, TRUE,
@@ -92,7 +92,7 @@ VALUES
     ),
     (
         'prod-kb-compact-03', 'tenant-a', 'merchant-a-techshop', 'KB-COMPACT-03',
-        'Bàn phím cơ Compact 65% Demo', 'keyboard',
+        'Bàn phím cơ Compact 65% Silent', 'keyboard',
         'Bàn phím cơ nhỏ gọn 65%, keycap PBT double-shot, kết nối Type-C.',
         890000, 25000, 20, 'VND',
         'catalog://tenant-a/merchant-a-techshop/KB-COMPACT-03', 1, TRUE,

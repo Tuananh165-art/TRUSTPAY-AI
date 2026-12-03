@@ -3,15 +3,81 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
+from app.core.config import Settings
 from app.core.contracts import RequestContext
 from app.core.redaction import redact_value
+from app.core.telemetry import langsmith_trace_context
 from app.evaluation.judge import RuntimeEvaluator
 from app.evaluation.langsmith_eval import build_redacted_trace_payload
 from app.evaluation.validators import DeterministicValidator
 from app.llm.mock_providers import MockLLMProvider
+
+
+def test_langsmith_explicit_client_and_opt_in_without_raw_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    import langsmith
+    import langsmith.run_helpers
+
+    constructed: list[dict] = []
+    traces: list[dict] = []
+    ended_outputs: list[dict] = []
+
+    class _FakeClient:
+        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            constructed.append(kwargs)
+
+    @contextmanager
+    def _fake_trace(*_args, **kwargs):  # type: ignore[no-untyped-def]
+        traces.append(kwargs)
+        yield SimpleNamespace(end=lambda *, outputs: ended_outputs.append(outputs))
+
+    monkeypatch.setattr(langsmith, "Client", _FakeClient)
+    monkeypatch.setattr(langsmith.run_helpers, "trace", _fake_trace)
+
+    disabled = Settings(_env_file=None, LANGSMITH_TRACING=False, LANGSMITH_API_KEY="synthetic-key")
+    with langsmith_trace_context("offline", settings=disabled) as bag:
+        bag["outputs"] = {"answer": "must not be sent"}
+    assert constructed == [] and traces == []
+
+    enabled = Settings(
+        _env_file=None,
+        LANGSMITH_TRACING=True,
+        LANGSMITH_API_KEY="lsv2_synthetic_secret",
+        LANGSMITH_PROJECT="trustpay-synthetic-test",
+    )
+    with langsmith_trace_context(
+        "synthetic-run",
+        inputs={
+            "authorization": "Bearer synthetic-token",
+            "reasoning_content": "private reasoning",
+            "prompt": "customer@example.com",
+        },
+        metadata={"api_key": "synthetic-metadata-key", "agent": "shopping"},
+        settings=enabled,
+    ) as bag:
+        bag["outputs"] = {"answer": "phone 0912345678"}
+
+    assert constructed == [{"api_key": "lsv2_synthetic_secret"}]
+    assert traces[0]["client"] is not None
+    assert traces[0]["project_name"] == "trustpay-synthetic-test"
+    serialized = json.dumps(
+        {"trace": traces[0], "outputs": ended_outputs},
+        ensure_ascii=False,
+        default=str,
+    )
+    for raw in (
+        "lsv2_synthetic_secret",
+        "synthetic-token",
+        "private reasoning",
+        "customer@example.com",
+        "synthetic-metadata-key",
+        "0912345678",
+    ):
+        assert raw not in serialized
 
 
 @pytest.mark.asyncio

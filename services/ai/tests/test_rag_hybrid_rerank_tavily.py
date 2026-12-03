@@ -10,7 +10,12 @@ from app.rag.ingestion import IngestionService
 from app.rag.pipeline import AgenticRAGPipeline, detect_prompt_injection, format_untrusted_evidence_xml
 from app.rag.reranker import Reranker
 from app.rag.retrieval import HybridRetriever
-from app.rag.tavily_tool import TavilyFirewallError, TavilyPublicSearchTool, check_tavily_query_safety
+from app.rag.tavily_tool import (
+    MAX_TAVILY_RESULTS,
+    TavilyFirewallError,
+    TavilyPublicSearchTool,
+    check_tavily_query_safety,
+)
 from app.storage.cache import VersionedCache
 from app.storage.memory_repo import MemoryRepository
 
@@ -74,6 +79,64 @@ async def test_tavily_tool_blocks_pii_enforces_budget_and_tags_untrusted() -> No
 
     budget_res = await tavily.search("Bàn phím cơ", calls_used_in_run=2)
     assert budget_res.status == "budget_exceeded"
+
+
+@pytest.mark.asyncio
+async def test_public_opt_in_and_private_query_never_sent() -> None:
+    requests: list[dict] = []
+
+    class _SpyTavilyClient:
+        def search(self, **kwargs):  # type: ignore[no-untyped-def]
+            requests.append(kwargs)
+            return {
+                "results": [
+                    {
+                        "url": "https://public.example/security",
+                        "title": "Public security guidance",
+                        "content": "Public information for a connectivity check.",
+                        "score": 0.9,
+                    }
+                ]
+            }
+
+    tool = TavilyPublicSearchTool(
+        api_key="synthetic-test-key",
+        client=_SpyTavilyClient(),
+        max_calls_per_run=1,
+    )
+    public = await tool.search("public banking security guidance Vietnam")
+    assert public.provider_mode == "real"
+    assert public.status == "ok"
+    assert len(public.evidence) == 1
+    assert public.evidence[0].source_uri == "https://public.example/security"
+    assert public.evidence[0].trust_class == "UNTRUSTED_WEB"
+    assert requests == [
+        {
+            "query": "public banking security guidance Vietnam",
+            "search_depth": "basic",
+                "max_results": MAX_TAVILY_RESULTS,
+            "include_answer": False,
+            "include_raw_content": False,
+        }
+    ]
+
+    private = await tool.search("internal tenant-b account 0912345678")
+    assert private.status == "blocked"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_tavily_live_failure_does_not_return_mock_citations() -> None:
+    class UnavailableClient:
+        def search(self, **kwargs):
+            raise RuntimeError("synthetic unavailable provider")
+
+    tool = TavilyPublicSearchTool(api_key="synthetic-test-key", client=UnavailableClient())
+    result = await tool.search("public banking security guidance Vietnam")
+    assert result.status == "degraded"
+    assert result.calls_used == 1
+    assert result.evidence == []
+    assert result.results == []
 
 
 @pytest.mark.asyncio

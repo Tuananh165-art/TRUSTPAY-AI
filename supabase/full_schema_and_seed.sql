@@ -1,6 +1,8 @@
 -- ============================================================================
 -- TRUSTPAY AI (M1 + M2) — COMPLETE DATABASE SCHEMA & DETERMINISTIC SEED
 -- Generated for Supabase SQL Editor / psql deployment
+-- GENERATED/UNVERIFIED aggregate. Canonical inputs are migrations and seed.sql;
+-- compare before use and do not treat this file as an independent source.
 -- ============================================================================
 
 

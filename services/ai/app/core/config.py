@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     SUPABASE_JWT_SECRET: str = ""
     DATABASE_URL: str = ""
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
+    UPSTASH_REDIS_REST_URL: str = ""
+    UPSTASH_REDIS_REST_TOKEN: str = ""
 
     # 3. LLM, Embedding & Search Providers
     DEEPSEEK_API_KEY: str = ""
@@ -72,8 +74,15 @@ class Settings(BaseSettings):
 
     TAVILY_API_KEY: str = ""
 
+    TYPESAFE_API_KEY: str = ""
+    TYPESAFE_BASE_URL: str = "https://api.typesafe.ai"
+    TYPESAFE_MODEL: str = "jev-latest"
+    ENABLE_TYPESAFE_CHAT_ROUTING: bool = False
+
     LANGSMITH_API_KEY: str = ""
     LANGSMITH_PROJECT: str = "trustpay-ai-m1-m2"
+
+    ENABLE_TAVILY_SEARCH: bool = False
 
     # 4. Internal Service & A2A Config
     A2A_SHARED_SECRET: str = "dev-a2a-shared-secret-change-me"
@@ -96,10 +105,14 @@ class Settings(BaseSettings):
 
     def assert_safe_startup(self) -> None:
         """Enforce hard safety invariant: live payments are forbidden in M1/M2."""
+        if self.PAYMENT_MODE == "live":
+            raise RuntimeError("PAYMENT_MODE=live is strictly forbidden in M1/M2.")
         if self.ENABLE_LIVE_PAYMENTS:
             raise RuntimeError(
                 "ENABLE_LIVE_PAYMENTS=true is strictly forbidden; TrustPay AI M1/M2 is mock/sandbox only."
             )
+        if self.STORAGE_BACKEND == "postgres" and not self.DATABASE_URL.strip():
+            raise RuntimeError("STORAGE_BACKEND=postgres requires DATABASE_URL.")
 
     def startup_presence_report(self) -> dict[str, object]:
         """Return non-secret boolean presence and safe non-secret mode flags ONLY."""
@@ -118,9 +131,12 @@ class Settings(BaseSettings):
                 "SUPABASE_JWT_SECRET": bool(self.SUPABASE_JWT_SECRET.strip()),
                 "DATABASE_URL": bool(self.DATABASE_URL.strip()),
                 "REDIS_URL": bool(self.REDIS_URL.strip()),
+                "UPSTASH_REDIS_REST_URL": bool(self.UPSTASH_REDIS_REST_URL.strip()),
+                "UPSTASH_REDIS_REST_TOKEN": bool(self.UPSTASH_REDIS_REST_TOKEN.strip()),
                 "DEEPSEEK_API_KEY": bool(self.DEEPSEEK_API_KEY.strip()),
                 "GEMINI_API_KEY": bool(self.GEMINI_API_KEY.strip()),
                 "TAVILY_API_KEY": bool(self.TAVILY_API_KEY.strip()),
+                "TYPESAFE_API_KEY": bool(self.TYPESAFE_API_KEY.strip()),
                 "LANGSMITH_API_KEY": bool(self.LANGSMITH_API_KEY.strip()),
                 "A2A_SHARED_SECRET": bool(self.A2A_SHARED_SECRET.strip()),
             },

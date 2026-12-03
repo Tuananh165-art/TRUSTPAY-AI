@@ -13,10 +13,12 @@ import {
   XCircle,
 } from "lucide-react";
 import type { AgentId, AgentResult, SseEvent } from "@trustpay/contracts";
+import type { ChatRunEvaluation, ChatRunState } from "@/lib/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-const AGENT_LABELS: Record<AgentId, string> = {
+type TimelineId = AgentId | "retrieval";
+const AGENT_LABELS: Record<TimelineId, string> = {
   orchestrator: "Điều phối viên (Orchestrator)",
   shopping: "Trợ lý Mua sắm (Shopping)",
   finance: "Trợ lý Tài chính (Finance)",
@@ -24,18 +26,27 @@ const AGENT_LABELS: Record<AgentId, string> = {
   personal: "Trợ lý Cá nhân (Personal)",
   payment: "Trợ lý Thanh toán (Payment)",
   evaluator: "Kiểm định chất lượng (Evaluator)",
+  retrieval: "Tra cứu tài liệu (RAG)",
 };
+
+function timelineId(agentId: AgentId, stepId?: string | null): TimelineId {
+  return agentId === "orchestrator" && stepId?.endsWith("_rag_faq") ? "retrieval" : agentId;
+}
 
 export interface AgentTimelineProps {
   events: SseEvent[];
   agentResults: AgentResult[];
   isRunning: boolean;
+  runStatus?: ChatRunState["status"];
+  evaluation?: ChatRunEvaluation | null;
 }
 
 export function AgentTimeline({
   events,
   agentResults,
   isRunning,
+  runStatus,
+  evaluation,
 }: AgentTimelineProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
@@ -47,9 +58,9 @@ export function AgentTimeline({
   }, [isRunning]);
 
   const activeAgents = new Map<
-    string,
+    TimelineId,
     {
-      agentId: AgentId;
+      agentId: TimelineId;
       state: "running" | "completed" | "clarify_required" | "degraded" | "failed" | "abstained";
       summary?: string;
       latencyMs?: number;
@@ -57,21 +68,28 @@ export function AgentTimeline({
     }
   >();
 
+  let evaluationResult: Pick<ChatRunEvaluation, "verdict" | "deterministic_passed" | "repair_attempts_used"> | null = evaluation ?? null;
   for (const ev of events) {
     if (!ev.agent_id) continue;
-    if (ev.event_type === "agent.started") {
-      activeAgents.set(ev.agent_id, {
-        agentId: ev.agent_id,
+    const agentId = timelineId(ev.agent_id, ev.step_id);
+    if (ev.event_type === "run.started" || ev.event_type === "agent.started") {
+      activeAgents.set(agentId, {
+        agentId,
         state: "running",
       });
     } else if (ev.event_type === "agent.completed") {
-      const payloadSummary =
-        typeof ev.payload.summary === "string" ? ev.payload.summary : undefined;
-      activeAgents.set(ev.agent_id, {
-        agentId: ev.agent_id,
-        state: "completed",
-        summary: payloadSummary,
+      const status = ev.payload.status;
+      activeAgents.set(agentId, {
+        agentId,
+        state: status === "failed" || status === "degraded" || status === "abstained" || status === "clarify_required" ? status : "completed",
       });
+    } else if (ev.event_type === "evaluation.completed") {
+      const { verdict, deterministic_passed, repair_attempts_used } = ev.payload;
+      if (verdict === "pass" || verdict === "abstain" || verdict === "repair" || verdict === "review") {
+        evaluationResult = { verdict, deterministic_passed: deterministic_passed === true, repair_attempts_used: typeof repair_attempts_used === "number" ? repair_attempts_used : 0 };
+      }
+    } else if (ev.event_type === "run.completed" || ev.event_type === "run.failed") {
+      activeAgents.set("orchestrator", { agentId: "orchestrator", state: ev.event_type === "run.completed" ? "completed" : "failed" });
     } else if (ev.event_type === "clarification.required") {
       activeAgents.set(ev.agent_id, {
         agentId: ev.agent_id,
@@ -81,12 +99,24 @@ export function AgentTimeline({
   }
 
   for (const res of agentResults) {
-    activeAgents.set(res.agent_id, {
-      agentId: res.agent_id,
+    const agentId = timelineId(res.agent_id, res.step_id);
+    activeAgents.set(agentId, {
+      agentId,
       state: res.status,
       summary: res.summary,
       latencyMs: res.metrics.latency_ms,
       toolCalls: res.metrics.tool_calls,
+    });
+  }
+
+  if (runStatus === "completed" || runStatus === "failed") {
+    activeAgents.set("orchestrator", { agentId: "orchestrator", state: runStatus });
+  }
+  if (evaluationResult) {
+    activeAgents.set("evaluator", {
+      agentId: "evaluator",
+      state: evaluationResult.verdict === "pass" ? "completed" : evaluationResult.verdict === "abstain" ? "abstained" : "degraded",
+      summary: `${evaluationResult.deterministic_passed ? "Đã qua kiểm tra bằng quy tắc" : "Kiểm tra bằng quy tắc phát hiện sai lệch"} · ${evaluationResult.repair_attempts_used} lần thử sửa`,
     });
   }
 
@@ -97,12 +127,22 @@ export function AgentTimeline({
   }
 
   const completedCount = rows.filter((r) => r.state === "completed").length;
+  const finalStatus = isRunning
+    ? "Đang xử lý..."
+    : rows.some((row) => row.state === "failed")
+      ? "Có lỗi"
+      : rows.some((row) => row.state === "clarify_required")
+        ? "Cần làm rõ"
+        : rows.some((row) => row.state === "degraded" || row.state === "abstained")
+          ? "Hoàn tất · có giới hạn"
+          : rows.some((row) => row.state === "running")
+            ? "Đang xử lý..."
+            : "Hoàn tất";
 
   return (
     <Card className="border-subtle/80 bg-surface/90 shadow-sm overflow-hidden transition-all">
       <CardHeader
-        onClick={() => setIsExpanded((prev) => !prev)}
-        className="py-2.5 px-3 md:px-4 cursor-pointer hover:bg-elevated/40 select-none transition-colors"
+        className="py-2.5 px-3 md:px-4"
       >
         <CardTitle className="flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 min-w-0">
@@ -126,12 +166,14 @@ export function AgentTimeline({
                 Đang xử lý...
               </Badge>
             ) : (
-              <Badge variant="pass" className="text-[11px]">
-                Hoàn tất
+              <Badge variant={finalStatus === "Hoàn tất" ? "pass" : "warn"} className="text-[11px]">
+                {finalStatus}
               </Badge>
             )}
             <button
               type="button"
+              onClick={() => setIsExpanded((prev) => !prev)}
+              aria-expanded={isExpanded}
               aria-label={isExpanded ? "Thu gọn tiến trình" : "Mở rộng tiến trình"}
               className="p-1 text-secondary hover:text-primary transition-transform"
             >
@@ -219,10 +261,13 @@ export function AgentTimeline({
                                 : row.state === "degraded"
                                   ? "Giảm cấp"
                                   : row.state === "abstained"
-                                    ? "Từ chối suy đoán"
+                                    ? "Thiếu bằng chứng"
                                     : "Lỗi"}
                         </Badge>
                       </div>
+                      {row.agentId === "evaluator" && row.summary ? (
+                        <p className="basis-full pl-6 text-secondary">{row.summary}</p>
+                      ) : null}
                     </li>
                   );
                 })}

@@ -215,12 +215,21 @@ export function OcrQrUploadModal({
 
   // Live Barcode Detection using Native Browser API if available
   const startLiveBarcodeDetection = () => {
-    if (typeof window === "undefined" || !("BarcodeDetector" in window)) {
+    if (typeof window === "undefined") {
       return;
     }
 
+    const BarcodeDetector = (
+      window as typeof window & {
+        BarcodeDetector?: new (options: { formats: string[] }) => {
+          detect(source: HTMLVideoElement): Promise<Array<{ rawValue: string }>>;
+        };
+      }
+    ).BarcodeDetector;
+    if (!BarcodeDetector) return;
+
     try {
-      const detector = new (window as any).BarcodeDetector({
+      const detector = new BarcodeDetector({
         formats: ["qr_code"],
       });
 
@@ -381,6 +390,7 @@ export function OcrQrUploadModal({
     try {
       const res = await uploadImage(token, blob, {
         filename,
+        qrOnly: !fileToUpload && !selectedFile && Boolean(targetPayload),
         qrPayloadOverride: targetPayload || undefined,
         expectedAmountVnd:
           parsedExpectedAmt !== undefined ? parsedExpectedAmt : undefined,
@@ -414,10 +424,11 @@ export function OcrQrUploadModal({
       setGuestCount(nextGuests);
       setItems(nextItems);
 
-      const isGen =
+      const isGen = !res.vietqr?.detected && (
         res.image_category === "general_image" ||
         res.ocr?.image_category === "general_image" ||
-        (!res.vietqr?.detected && nextAmount === null && nextItems.length === 0 && !nextMerchant);
+        (nextAmount === null && nextItems.length === 0 && !nextMerchant)
+      );
       setImageCategory(isGen ? "general_image" : "invoice");
       setAiDescription(
         String(res.ai_description || res.ocr?.ai_description || (isGen ? res.raw_snippet || "" : "")),
@@ -551,6 +562,7 @@ export function OcrQrUploadModal({
 
   const trustMeta = TRUST_CLASS_LABELS.UNTRUSTED_USER_MEDIA;
   const vietqr = result?.vietqr;
+  const ocrUnavailable = result?.engine_mode === "unavailable" || result?.ocr?.engine_mode === "unavailable";
 
   return (
     <Dialog
@@ -771,32 +783,25 @@ export function OcrQrUploadModal({
         {/* Result View: URL vs Bank Transfer vs Invoice */}
         {result ? (
           <div className="space-y-4 rounded-xl border border-trust/30 bg-surface p-4 animate-fade-in">
-            {/* Case A: QR Link Web URL */}
-            {detectedUrl ? (
+            {ocrUnavailable ? (
+              <div data-testid="ocr-unavailable" role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-primary">
+                OCR is unavailable. Image content was not extracted or verified. Upload again or close.
+              </div>
+            ) : null}
+            {(!ocrUnavailable || vietqr?.detected) && (detectedUrl ? (
               <div className="space-y-3 rounded-xl border border-trust/30 bg-trust/5 p-4 text-xs">
                 <div className="flex items-center gap-2 font-bold text-sm text-primary">
-                  <ExternalLink className="h-4 w-4 text-trust" />
+                  <ExternalLink className="h-4 w-4 text-trust" aria-hidden="true" />
                   <span>Đã phát hiện liên kết trang web từ mã QR:</span>
                 </div>
                 <div className="rounded-lg bg-surface border border-subtle p-3 font-mono text-trust break-all">
                   {detectedUrl}
                 </div>
                 <p className="text-secondary text-[11px]">
-                  Đây là liên kết web thông thường, không phải mã thanh toán ngân hàng. Bạn có thể mở liên kết hoặc đưa vào cuộc trò chuyện.
+                  Đây là URL chưa được xác minh, không phải mã thanh toán ngân hàng. URL chỉ được hiển thị để xem xét; hệ thống không tự mở hoặc tra cứu.
                 </p>
-                <div className="flex gap-2 justify-end pt-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => window.open(detectedUrl, "_blank")}
-                  >
-                    <span>Mở liên kết trong tab mới</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </Button>
-                </div>
               </div>
-            ) : imageCategory === "general_image" ? (
+            ) : imageCategory === "general_image" && !vietqr?.detected ? (
               /* Case B: General Image Evaluated by AI */
               <div className="space-y-3.5 rounded-xl border border-trust/30 bg-trust/5 p-4 text-xs">
                 <div className="flex items-center justify-between">
@@ -822,7 +827,7 @@ export function OcrQrUploadModal({
                         {aiAssessment}
                       </div>
                     </div>
-                  )}
+            )}
                 </div>
 
                 <p className="text-secondary text-[11px]">
@@ -834,6 +839,7 @@ export function OcrQrUploadModal({
                     type="button"
                     variant="primary"
                     size="sm"
+                    data-testid="ocr-use-extracted"
                     onClick={handleConfirmUse}
                   >
                     <Sparkles className="h-3 w-3" />
@@ -979,7 +985,7 @@ export function OcrQrUploadModal({
                   )}
                 </div>
               </div>
-            )}
+            ))}
 
             {/* Re-scan button */}
             <div className="flex justify-start">
